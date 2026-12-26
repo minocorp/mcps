@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  Compass,
   Menu,
   Moon,
   Search,
@@ -30,12 +31,14 @@ export function Layout({
   me,
   activeTab,
   onSelectTab,
+  onOpenDirectory,
   pendingApprovals,
   children,
 }: {
   me: MeResponse;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  onOpenDirectory: () => void;
   pendingApprovals: number;
   children: React.ReactNode;
 }) {
@@ -189,6 +192,16 @@ export function Layout({
                     {item.label}
                   </Command.Item>
                 ))}
+                <Command.Item
+                  onSelect={() => {
+                    onOpenDirectory();
+                    setCmdOpen(false);
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] aria-selected:bg-[var(--surface-hover)]"
+                >
+                  <Compass className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                  Browse MCP Directory
+                </Command.Item>
               </Command.List>
             </Command>
           </div>

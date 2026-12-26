@@ -48,3 +48,11 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+.brand-icon {
+  color: var(--brand-light, var(--fg));
+}
+
+.dark .brand-icon {
+  color: var(--brand-dark, var(--brand-light, var(--fg)));
+}

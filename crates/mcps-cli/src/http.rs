@@ -1,6 +1,7 @@
 pub(crate) mod api;
 pub(crate) mod assets;
 pub(crate) mod auth;
+pub(crate) mod directory;
 pub(crate) mod sse;
 
 use std::{convert::Infallible, sync::Arc, time::Duration};
@@ -33,6 +34,7 @@ pub(crate) struct AppState {
     pub(crate) gateway: Arc<Gateway>,
     pub(crate) identity_provider: Arc<dyn IdentityProvider>,
     pub(crate) oidc_provider: Option<Arc<OidcProvider>>,
+    pub(crate) directory: directory::DirectoryState,
     pub(crate) admin_emails: Vec<String>,
     pub(crate) allow_stdio: bool,
 }
@@ -147,6 +149,11 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/auth/oidc/callback", get(auth::oidc_callback))
         .route("/auth/oidc/logout", post(auth::oidc_logout))
         .route("/api/v1/me", get(api::get_me))
+        .route("/api/v1/directory", get(directory::get_directory))
+        .route(
+            "/api/v1/directory/registry",
+            get(directory::search_registry),
+        )
         .route("/api/v1/events", get(sse::events_stream))
         .route(
             "/api/v1/servers",
