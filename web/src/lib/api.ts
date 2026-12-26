@@ -167,6 +167,51 @@ export interface AgentSessionSummary {
   created_at: string;
 }
 
+export interface CuratedServer {
+  slug: string;
+  name: string;
+  category: string;
+  url: string;
+  auth_type: AuthType;
+  auth_scope: AuthScope;
+  header_name?: string | null;
+  header_prefix?: string | null;
+  description: string;
+  homepage: string;
+  brand_color: string;
+  brand_color_dark?: string | null;
+  brand_mono: boolean;
+  icon?: string | null;
+  featured: boolean;
+  tags: string[];
+}
+
+export interface CategoryDef {
+  id: string;
+  label: string;
+}
+
+export interface DirectoryResponse {
+  servers: CuratedServer[];
+  categories: CategoryDef[];
+}
+
+export interface RegistryServer {
+  registry_name: string;
+  slug: string;
+  name: string;
+  description: string;
+  url: string;
+  homepage: string | null;
+  version: string | null;
+}
+
+export interface RegistrySearchResponse {
+  servers: RegistryServer[];
+  next_cursor: string | null;
+  warning?: string | null;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',

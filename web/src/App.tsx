@@ -23,6 +23,7 @@ function initialTab(): NavTab {
 export function App() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<NavTab>(initialTab);
+  const [directoryTrigger, setDirectoryTrigger] = useState(0);
   const isConsent = window.location.pathname.startsWith('/consent');
 
   const meQuery = useQuery({
@@ -82,6 +83,12 @@ export function App() {
     window.history.pushState({}, '', `/${next}`);
   };
 
+  const openDirectory = () => {
+    setTab('servers');
+    setDirectoryTrigger((n) => n + 1);
+    window.history.pushState({}, '', '/servers?tab=directory');
+  };
+
   if (meQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-xs text-[var(--fg-muted)]">
@@ -123,9 +130,10 @@ export function App() {
         me={meQuery.data}
         activeTab={tab}
         onSelectTab={selectTab}
+        onOpenDirectory={openDirectory}
         pendingApprovals={pendingApprovals}
       >
-        {tab === 'servers' && <ServersPage me={meQuery.data} />}
+        {tab === 'servers' && <ServersPage me={meQuery.data} directoryTrigger={directoryTrigger} />}
         {tab === 'skills' && <SkillsPage me={meQuery.data} />}
         {tab === 'tools' && <ToolsPage me={meQuery.data} />}
         {tab === 'activity' && <ActivityPage />}

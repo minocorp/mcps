@@ -148,10 +148,13 @@ async fn run_serve(listen_override: Option<SocketAddr>) -> Result<()> {
         cfg.allow_stdio,
     ));
 
+    let directory = http::directory::DirectoryState::new()?;
+
     let state = AppState {
         gateway: Arc::clone(&gateway),
         identity_provider,
         oidc_provider,
+        directory,
         admin_emails: cfg.admin_emails,
         allow_stdio: cfg.allow_stdio,
     };
