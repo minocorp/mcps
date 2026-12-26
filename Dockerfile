@@ -1,19 +1,19 @@
 FROM node:24-slim AS web
 WORKDIR /src/web
-RUN corepack enable && corepack prepare pnpm@12.29.0 --activate
-COPY web/package.json web/pnpm-workspace.yaml web/pnpm-lock.yaml* ./
-RUN pnpm install
+RUN npm install -g pnpm@12.29.0
+COPY web/package.json web/pnpm-workspace.yaml web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY web ./
 RUN pnpm build
 
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100.1-trixie AS builder
 WORKDIR /src
-COPY Cargo.toml Cargo.lock* rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY --from=web /src/web/dist ./web/dist
 RUN cargo build --release -p mcps-cli
 
-FROM debian:bookworm-slim AS slim
+FROM debian:trixie-slim AS slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \

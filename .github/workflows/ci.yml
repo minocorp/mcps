@@ -24,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+      - run: rustup component add rustfmt clippy
       - run: pnpm --dir web install --frozen-lockfile
       - run: pnpm --dir web check
       - run: pnpm --dir web build
