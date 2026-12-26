@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcps.name" . }}
+  labels:
+    {{- include "mcps.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "mcps.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcps.labels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcps
+          image: {{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 4242
+          env:
+            - name: MCPS_LISTEN
+              value: "0.0.0.0:4242"
+            - name: MCPS_PUBLIC_URL
+              value: {{ printf "https://%s" (required "host is required" .Values.host) | quote }}
+            - name: MCPS_AUTH
+              value: {{ .Values.auth.mode | quote }}
+            - name: MCPS_ALLOW_STDIO
+              value: {{ .Values.allowStdio | quote }}
+            {{- if .Values.auth.cfTeamDomain }}
+            - name: MCPS_CF_TEAM_DOMAIN
+              value: {{ .Values.auth.cfTeamDomain | quote }}
+            {{- end }}
+            {{- if .Values.auth.cfAud }}
+            - name: MCPS_CF_AUD
+              value: {{ .Values.auth.cfAud | quote }}
+            {{- end }}
+            {{- if .Values.auth.adminEmails }}
+            - name: MCPS_ADMIN_EMAILS
+              value: {{ .Values.auth.adminEmails | quote }}
+            {{- end }}
+            {{- if .Values.auth.oidcIssuer }}
+            - name: MCPS_OIDC_ISSUER
+              value: {{ .Values.auth.oidcIssuer | quote }}
+            {{- end }}
+            {{- if .Values.auth.oidcClientId }}
+            - name: MCPS_OIDC_CLIENT_ID
+              value: {{ .Values.auth.oidcClientId | quote }}
+            {{- end }}
+            {{- if .Values.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.otlpEndpoint | quote }}
+            {{- end }}
+          envFrom:
+            {{- range $name, $_ := .Values.secrets }}
+            {{- if ne $name "ghcr" }}
+            - secretRef:
+                name: {{ $name }}
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

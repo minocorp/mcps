@@ -1,0 +1,190 @@
+export type Role = 'admin' | 'member';
+export type TransportKind = 'http' | 'stdio';
+export type AuthType = 'none' | 'header' | 'oauth';
+export type AuthScope = 'shared' | 'personal';
+export type AccessMode = 'everyone' | 'admins' | 'groups';
+export type ConnectionStatus = 'connected' | 'needs_login' | 'expiring' | 'error' | 'disabled';
+export type RuleAction = 'allow' | 'ask' | 'deny';
+export type ApproverRole = 'self_or_admin' | 'admin';
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'consumed';
+export type ActivityStatus = 'ok' | 'error' | 'denied' | 'auth_required' | 'pending_approval' | 'timeout';
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  groups: string[];
+  auth_source: string;
+  disabled: boolean;
+  created_at: string;
+  last_seen: string | null;
+}
+
+export interface MeResponse {
+  user: User;
+  auth_mode: 'local' | 'cloudflare' | 'oidc';
+  public_url: string;
+  mcp_url: string;
+  allow_stdio: boolean;
+}
+
+export interface Server {
+  id: string;
+  slug: string;
+  display_name: string;
+  description: string;
+  transport: TransportKind;
+  url: string | null;
+  command: string | null;
+  args: string[];
+  cwd: string | null;
+  env_keys: string[];
+  auth_type: AuthType;
+  auth_scope: AuthScope;
+  access_mode: AccessMode;
+  allowed_groups: string[];
+  enabled: boolean;
+  timeout_ms: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServerView {
+  server: Server;
+  status: ConnectionStatus;
+  tool_count: number;
+  expires_at: string | null;
+  last_error: string | null;
+}
+
+export interface CachedTool {
+  name: string;
+  description: string | null;
+  input_schema: Record<string, unknown>;
+  destructive_hint: boolean;
+  read_only_hint: boolean;
+}
+
+export interface VisibleTool {
+  server_id: string;
+  server_slug: string;
+  enabled: boolean;
+  tool: CachedTool;
+}
+
+export interface SkillSource {
+  id: string;
+  slug: string;
+  source_type: 'git' | 'upstream';
+  repo_url: string | null;
+  branch: string | null;
+  access_mode: AccessMode;
+  allowed_groups: string[];
+  enabled: boolean;
+  last_synced_at: string | null;
+  last_commit: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface SkillFile {
+  source_id: string;
+  source_slug: string;
+  skill_name: string;
+  rel_path: string;
+  description: string;
+  content: string;
+  byte_size: number;
+  sha256: string;
+  updated_at: string;
+}
+
+export interface Rule {
+  id: string;
+  target_role: string;
+  target_group: string | null;
+  server_glob: string;
+  tool_glob: string;
+  destructive_only: boolean;
+  action: RuleAction;
+  approver_role: ApproverRole;
+  note: string;
+  created_at: string;
+}
+
+export interface Approval {
+  id: string;
+  requester_id: string;
+  requester_email: string | null;
+  agent_name: string;
+  server_id: string;
+  server_slug: string | null;
+  tool_name: string;
+  args_hash: string | null;
+  args_preview: Record<string, unknown> | null;
+  reason: string;
+  status: ApprovalStatus;
+  decision_note: string | null;
+  expires_at: string;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ActivityRecord {
+  id: number;
+  user_id: string | null;
+  user_email: string | null;
+  agent_name: string;
+  server_slug: string;
+  tool_name: string;
+  status: ActivityStatus;
+  duration_ms: number;
+  approval_id: string | null;
+  args_redacted: Record<string, unknown> | null;
+  error_message: string | null;
+  trace_id: string | null;
+  created_at: string;
+}
+
+export interface ApiKeySummary {
+  id: string;
+  user_id: string;
+  name: string;
+  key_prefix: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  client_id: string;
+  client_name: string;
+  user_id: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: {
+      'content-type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data as T;
+}

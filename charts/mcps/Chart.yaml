@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mcps
+description: Single-binary MCP and Skills hub with embedded Web Panel
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

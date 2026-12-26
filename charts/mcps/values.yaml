@@ -1,0 +1,40 @@
+image:
+  registry: ghcr.io
+  repository: minocorp/mcps
+  tag: latest
+
+imagePullSecrets: []
+
+replicas: 1
+
+host: ""
+
+auth:
+  mode: cloudflare
+  cfTeamDomain: ""
+  cfAud: ""
+  adminEmails: ""
+  oidcIssuer: ""
+  oidcClientId: ""
+
+allowStdio: false
+
+otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4317
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+secrets:
+  mcps-db:
+    keys: [POSTGRES_PASSWORD]
+    template:
+      DATABASE_URL: 'postgres://mcps:{{ .POSTGRES_PASSWORD }}@postgres.postgres:5432/mcps'
+  mcps-app:
+    keys: [MASTER_KEY, CF_AUD]
+    template:
+      MCPS_MASTER_KEY: '{{ .MASTER_KEY }}'
+      MCPS_CF_AUD: '{{ .CF_AUD }}'

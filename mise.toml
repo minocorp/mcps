@@ -1,0 +1,21 @@
+[tools]
+rust = "1.100.1"
+node = "26.15.1"
+pnpm = "12.29.0"
+
+[tasks.check]
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "pnpm --dir web check",
+]
+
+[tasks.build]
+run = [
+  "pnpm --dir web build",
+  "cargo build --release -p mcps-cli",
+]
+
+[tasks.dev-db]
+run = "docker compose up -d postgres"
