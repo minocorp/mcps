@@ -407,13 +407,22 @@ pub(crate) async fn upstream_oauth_callback(
         }
     };
 
-    for server in &servers {
-        state
-            .gateway
-            .refresh_server_catalog(&user, server)
-            .await
-            .ok();
+    let mut set = tokio::task::JoinSet::new();
+    for server in servers.clone() {
+        let gw = state.gateway.clone();
+        let u = user.clone();
+        set.spawn(async move {
+            let slug = server.slug.clone();
+            if let Err(err) = gw.refresh_server_catalog(&u, &server).await {
+                tracing::warn!(
+                    server = %slug,
+                    error = %err,
+                    "initial catalog refresh after oauth failed"
+                );
+            }
+        });
     }
+    while set.join_next().await.is_some() {}
 
     let label = if servers.len() == 1 {
         servers

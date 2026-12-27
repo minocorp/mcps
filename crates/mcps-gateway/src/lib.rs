@@ -266,6 +266,17 @@ impl Gateway {
             .upsert_catalog(server.id, &scope_key, &tools, &resources, &prompts)
             .await?;
 
+        self.store
+            .set_credential_error(server.id, owner, None)
+            .await
+            .ok();
+        if let Some(prov) = server.oauth_provider.as_deref() {
+            self.store
+                .set_provider_credential_error(prov, owner, None)
+                .await
+                .ok();
+        }
+
         self.events.publish(GatewayEvent::ServerUpdated {
             server_id: server.id,
             slug: server.slug.clone(),
