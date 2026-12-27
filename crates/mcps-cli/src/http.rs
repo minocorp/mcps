@@ -84,6 +84,7 @@ impl From<mcps_auth::AuthError> for ApiError {
             mcps_auth::AuthError::Forbidden(m) => Self::Forbidden(m),
             mcps_auth::AuthError::BadRequest(m) => Self::BadRequest(m),
             mcps_auth::AuthError::UpstreamOAuth(_)
+            | mcps_auth::AuthError::ManualClientRequired
             | mcps_auth::AuthError::Http(_)
             | mcps_auth::AuthError::Store(_)
             | mcps_auth::AuthError::Core(_)
@@ -130,6 +131,10 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route(
             "/.well-known/oauth-authorization-server",
             get(auth::well_known_auth_server),
+        )
+        .route(
+            "/.well-known/oauth-client.json",
+            get(auth::well_known_oauth_client),
         )
         .route("/auth/mcp/register", post(auth::mcp_dcr_register))
         .route(

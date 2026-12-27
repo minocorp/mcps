@@ -12,7 +12,7 @@ use mcps_auth::{
     local::verify_local_csrf,
     oidc::SESSION_COOKIE_NAME,
     provider::AuthMode,
-    upstream::{finish_upstream_oauth, start_upstream_oauth},
+    upstream::{client_metadata_document, finish_upstream_oauth, start_upstream_oauth},
 };
 use mcps_core::types::{Role, User};
 use serde::Deserialize;
@@ -92,6 +92,10 @@ pub(crate) async fn well_known_protected_resource(
 
 pub(crate) async fn well_known_auth_server(State(state): State<AppState>) -> impl IntoResponse {
     Json(auth_server_metadata(state.gateway.public_url()))
+}
+
+pub(crate) async fn well_known_oauth_client(State(state): State<AppState>) -> impl IntoResponse {
+    Json(client_metadata_document(state.gateway.public_url()))
 }
 
 pub(crate) async fn mcp_dcr_register(
@@ -253,7 +257,7 @@ pub(crate) async fn upstream_oauth_start(
         .filter(|r| r.starts_with('/'))
         .unwrap_or_else(|| "/servers".to_owned());
 
-    let auth_url = start_upstream_oauth(
+    match start_upstream_oauth(
         state.gateway.store(),
         state.gateway.vault(),
         state.gateway.http(),
@@ -262,9 +266,23 @@ pub(crate) async fn upstream_oauth_start(
         state.gateway.public_url(),
         &return_to,
     )
-    .await?;
-
-    Ok(Redirect::to(&auth_url).into_response())
+    .await
+    {
+        Ok(auth_url) => Ok(Redirect::to(&auth_url).into_response()),
+        Err(mcps_auth::AuthError::ManualClientRequired) => {
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("configure_oauth", &server.slug)
+                .finish();
+            Ok(Redirect::to(&format!("/servers?{qs}")).into_response())
+        }
+        Err(err) => {
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("oauth_error", &err.to_string())
+                .finish();
+            let sep = if return_to.contains('?') { '&' } else { '?' };
+            Ok(Redirect::to(&format!("{return_to}{sep}{qs}")).into_response())
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -295,7 +313,7 @@ pub(crate) async fn upstream_oauth_callback(
         .state
         .ok_or_else(|| ApiError::BadRequest("missing state".to_owned()))?;
 
-    let (server, return_to) = finish_upstream_oauth(
+    let (server, return_to) = match finish_upstream_oauth(
         state.gateway.store(),
         state.gateway.vault(),
         state.gateway.http(),
@@ -304,7 +322,16 @@ pub(crate) async fn upstream_oauth_callback(
         user.id,
         state.gateway.public_url(),
     )
-    .await?;
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("oauth_error", &err.to_string())
+                .finish();
+            return Ok(Redirect::to(&format!("/servers?{qs}")).into_response());
+        }
+    };
 
     state
         .gateway

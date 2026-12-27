@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Compass,
@@ -8,6 +8,7 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  Settings2,
   Trash2,
   Unlink,
 } from 'lucide-react';
@@ -83,6 +84,12 @@ export function ServersPage({
   const [secretHeaderName, setSecretHeaderName] = useState('Authorization');
   const [secretHeaderValue, setSecretHeaderValue] = useState('');
   const [showSecret, setShowSecret] = useState(false);
+  const [oauthTarget, setOauthTarget] = useState<ServerView | null>(null);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [oauthScopes, setOauthScopes] = useState('');
+  const [oauthOmitResource, setOauthOmitResource] = useState(false);
+  const [oauthAutoPrompted, setOauthAutoPrompted] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ServerView | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<ServerView | null>(null);
   const [refreshingSlug, setRefreshingSlug] = useState<string | null>(null);
@@ -133,10 +140,32 @@ export function ServersPage({
     setSecretTarget(view);
   };
 
+  const openOAuthDialog = (view: ServerView, prompted = false) => {
+    setOauthClientId(view.server.oauth_config?.client_id ?? '');
+    setOauthClientSecret('');
+    setOauthScopes((view.server.oauth_config?.scopes ?? []).join(' '));
+    setOauthOmitResource(Boolean(view.server.oauth_config?.omit_resource_param));
+    setOauthAutoPrompted(prompted);
+    setOauthTarget(view);
+  };
+
   const { data, isLoading } = useQuery({
     queryKey: ['servers'],
     queryFn: () => apiFetch<{ servers: ServerView[] }>('/api/v1/servers'),
   });
+
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const slugParam = params.get('configure_oauth');
+    if (!slugParam || !data?.servers) return;
+    const match = data.servers.find((v) => v.server.slug === slugParam);
+    if (match) {
+      openOAuthDialog(match, true);
+    }
+    params.delete('configure_oauth');
+    const qs = params.toString();
+    onNavigate(`/servers${qs ? `?${qs}` : ''}`, true);
+  }, [search, data?.servers, onNavigate]);
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -231,6 +260,38 @@ export function ServersPage({
       setSecretHeaderValue('');
       void qc.invalidateQueries({ queryKey: ['servers'] });
       void qc.invalidateQueries({ queryKey: ['tools'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const saveOAuthConfigMutation = useMutation({
+    mutationFn: async (connectAfter: boolean) => {
+      if (!oauthTarget) return { connectSlug: null as string | null };
+      const targetSlug = oauthTarget.server.slug;
+      await apiFetch(`/api/v1/servers/${encodeURIComponent(targetSlug)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          oauth_config: {
+            client_id: oauthClientId.trim() || null,
+            client_secret: oauthClientSecret.trim() || null,
+            scopes: oauthScopes
+              .split(/[\s,]+/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+            omit_resource_param: oauthOmitResource,
+          },
+        }),
+      });
+      return { connectSlug: connectAfter ? targetSlug : null };
+    },
+    onSuccess: async (res) => {
+      await qc.invalidateQueries({ queryKey: ['servers'] });
+      setOauthTarget(null);
+      if (res.connectSlug) {
+        window.location.href = `/auth/upstream/${encodeURIComponent(res.connectSlug)}/start?return_to=/servers`;
+        return;
+      }
+      toast.success('OAuth settings saved');
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -425,6 +486,17 @@ export function ServersPage({
                           <Unlink className="h-3.5 w-3.5" />
                         </Button>
                       )}
+                    {server.auth_type === 'oauth' && isAdmin && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => openOAuthDialog(view)}
+                        aria-label={`Configure OAuth for ${server.display_name}`}
+                        title="Configure OAuth app credentials"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                     {isAdmin && (
                       <>
                         <Switch
@@ -464,6 +536,7 @@ export function ServersPage({
             <DirectoryView
               servers={servers}
               isAdmin={isAdmin}
+              publicUrl={me.public_url}
               onOpenCustom={openCustomDialog}
               onGoConnected={() => changeSubTab('connected')}
               onOpenSecret={openSecretDialog}
@@ -673,6 +746,87 @@ export function ServersPage({
                 disabled={!secretHeaderValue.trim() || saveSecretMutation.isPending}
               >
                 Save credential
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={oauthTarget !== null} onOpenChange={(o) => !o && setOauthTarget(null)}>
+        <DialogContent
+          title={`Configure OAuth · ${oauthTarget?.server.display_name ?? ''}`}
+          description={
+            oauthAutoPrompted
+              ? 'This provider does not support Dynamic Client Registration. Register an OAuth app with the callback URL below and enter your credentials.'
+              : 'Configure pre-registered OAuth app credentials, scopes, or resource parameter behavior.'
+          }
+        >
+          <form
+            className="space-y-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!saveOAuthConfigMutation.isPending) {
+                saveOAuthConfigMutation.mutate(Boolean(oauthClientId.trim()));
+              }
+            }}
+          >
+            <SnippetBox
+              label="Redirect URI"
+              value={`${me.public_url.replace(/\/$/, '')}/auth/upstream/callback`}
+              compact
+            />
+            <label className="block space-y-1 text-xs">
+              <span className="text-[var(--fg-muted)]">Client ID</span>
+              <Input
+                value={oauthClientId}
+                onChange={(e) => setOauthClientId(e.target.value)}
+                placeholder="OAuth client_id"
+                className="font-mono text-xs"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="text-[var(--fg-muted)]">
+                Client secret (optional — leave blank to keep existing)
+              </span>
+              <Input
+                type="password"
+                value={oauthClientSecret}
+                onChange={(e) => setOauthClientSecret(e.target.value)}
+                placeholder="OAuth client_secret"
+                className="font-mono text-xs"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="text-[var(--fg-muted)]">Scopes (optional, space-separated)</span>
+              <Input
+                value={oauthScopes}
+                onChange={(e) => setOauthScopes(e.target.value)}
+                placeholder="Leave blank for provider defaults"
+                className="font-mono text-xs"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--fg-muted)]">Omit RFC 8707 resource parameter</span>
+              <Switch checked={oauthOmitResource} onCheckedChange={setOauthOmitResource} />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="ghost" onClick={() => setOauthTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={saveOAuthConfigMutation.isPending}
+                onClick={() => saveOAuthConfigMutation.mutate(false)}
+              >
+                Save
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!oauthClientId.trim() || saveOAuthConfigMutation.isPending}
+              >
+                Save &amp; Connect
               </Button>
             </div>
           </form>

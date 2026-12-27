@@ -132,7 +132,8 @@
       "projects",
       "tickets"
     ],
-    "icon": "asana"
+    "icon": "asana",
+    "oauth_manual_client": true
   },
   {
     "slug": "buildkite",
@@ -506,22 +507,6 @@
     "tags": []
   },
   {
-    "slug": "stackoverflow",
-    "name": "Stack Overflow",
-    "category": "engineering",
-    "url": "https://mcp.stackoverflow.com",
-    "auth_type": "oauth",
-    "auth_scope": "personal",
-    "description": "Search verified technical questions and answers on Stack Overflow.",
-    "homepage": "https://stackoverflow.com",
-    "brand_color": "#D86105",
-    "brand_color_dark": "#F58025",
-    "brand_mono": false,
-    "featured": false,
-    "tags": [],
-    "icon": "stackoverflow"
-  },
-  {
     "slug": "microsoft-learn",
     "name": "Microsoft Learn",
     "category": "engineering",
@@ -570,22 +555,6 @@
     "featured": false,
     "tags": [],
     "icon": "astro"
-  },
-  {
-    "slug": "gitmcp",
-    "name": "GitMCP",
-    "category": "engineering",
-    "url": "https://gitmcp.io/docs",
-    "auth_type": "none",
-    "auth_scope": "shared",
-    "description": "Fetch live documentation and source context from any GitHub repo.",
-    "homepage": "https://gitmcp.io",
-    "brand_color": "#24292F",
-    "brand_color_dark": null,
-    "brand_mono": true,
-    "featured": false,
-    "tags": [],
-    "icon": "git"
   },
   {
     "slug": "globalping",
@@ -912,7 +881,7 @@
     "name": "Render",
     "category": "cloud",
     "url": "https://mcp.render.com/mcp",
-    "auth_type": "oauth",
+    "auth_type": "header",
     "auth_scope": "personal",
     "description": "Manage Render web services, Postgres databases, logs, and metrics.",
     "homepage": "https://render.com/docs/mcp-server",
@@ -921,7 +890,9 @@
     "brand_mono": false,
     "featured": false,
     "tags": [],
-    "icon": "render"
+    "icon": "render",
+    "header_name": "Authorization",
+    "header_prefix": "Bearer "
   },
   {
     "slug": "fly-io",
@@ -1501,7 +1472,8 @@
       "channels",
       "team"
     ],
-    "icon": "slack"
+    "icon": "slack",
+    "oauth_manual_client": true
   },
   {
     "slug": "granola",
@@ -1541,7 +1513,8 @@
       "contacts",
       "deals"
     ],
-    "icon": "hubspot"
+    "icon": "hubspot",
+    "oauth_manual_client": true
   },
   {
     "slug": "intercom",
@@ -1661,7 +1634,8 @@
     "brand_mono": false,
     "featured": false,
     "tags": [],
-    "icon": "box"
+    "icon": "box",
+    "oauth_manual_client": true
   },
   {
     "slug": "dropbox",
@@ -1801,7 +1775,8 @@
     "brand_mono": false,
     "featured": false,
     "tags": [],
-    "icon": "zoom"
+    "icon": "zoom",
+    "oauth_manual_client": true
   },
   {
     "slug": "fathom",
@@ -1907,7 +1882,8 @@
     "brand_color_dark": "#824DFF",
     "brand_mono": false,
     "featured": false,
-    "tags": []
+    "tags": [],
+    "oauth_manual_client": true
   },
   {
     "slug": "pandadoc",
@@ -2453,7 +2429,8 @@
     "brand_mono": false,
     "featured": false,
     "tags": [],
-    "icon": "xero"
+    "icon": "xero",
+    "oauth_manual_client": true
   },
   {
     "slug": "dodo-payments",
@@ -2638,26 +2615,11 @@
     "icon": "make"
   },
   {
-    "slug": "pipedream",
-    "name": "Pipedream",
-    "category": "ai",
-    "url": "https://mcp.pipedream.net/v2",
-    "auth_type": "oauth",
-    "auth_scope": "personal",
-    "description": "Connect AI agents to 3,000+ APIs and 10,000+ tools via Pipedream.",
-    "homepage": "https://mcp.pipedream.com",
-    "brand_color": "#26A65B",
-    "brand_color_dark": "#26A65B",
-    "brand_mono": false,
-    "featured": false,
-    "tags": []
-  },
-  {
     "slug": "kagi",
     "name": "Kagi Search",
     "category": "ai",
     "url": "https://mcp.kagi.com/mcp",
-    "auth_type": "oauth",
+    "auth_type": "header",
     "auth_scope": "personal",
     "description": "Run ad-free Kagi web searches and page summarizations.",
     "homepage": "https://help.kagi.com",
@@ -2666,7 +2628,9 @@
     "brand_mono": false,
     "featured": false,
     "tags": [],
-    "icon": "kagi"
+    "icon": "kagi",
+    "header_name": "Authorization",
+    "header_prefix": "Bearer "
   },
   {
     "slug": "jina",
