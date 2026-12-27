@@ -7,8 +7,8 @@ use std::{
 
 use mcps_core::types::{CredOwner, Server};
 use rmcp::{
-    RoleClient, ServiceExt,
-    service::RunningService,
+    RoleClient,
+    service::{ClientLifecycleMode, ClientServiceExt, RunningService},
     transport::child_process::{TokioChildProcess, process_wrap::tokio::CommandWrap},
 };
 use serde_json::Value;
@@ -240,10 +240,14 @@ impl StdioPool {
             });
         }
 
-        let service = tokio::time::timeout(timeout, McpsClientHandler.serve(transport))
-            .await
-            .map_err(|_| GatewayError::Timeout)?
-            .map_err(|e| map_init_error(&server.slug, &e))?;
+        let service = tokio::time::timeout(
+            timeout,
+            McpsClientHandler::for_initialize()
+                .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
+        )
+        .await
+        .map_err(|_| GatewayError::Timeout)?
+        .map_err(|e| map_init_error(&server.slug, &e))?;
 
         Ok(StdioProcess {
             service,

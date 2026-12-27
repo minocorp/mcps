@@ -12,8 +12,8 @@ use mcps_store::Store;
 use rmcp::{
     ClientHandler, Peer, RoleClient, ServiceError,
     model::{
-        CallToolRequestParams, ClientCapabilities, ClientConfig, GetPromptRequestParams,
-        Implementation, ReadResourceRequestParams, Tool,
+        CallToolRequestParams, ClientCapabilities, ClientConfig, ErrorCode, GetPromptRequestParams,
+        Implementation, ProtocolVersion, ReadResourceRequestParams, Tool,
     },
     service::ClientInitializeError,
 };
@@ -22,8 +22,30 @@ use uuid::Uuid;
 
 use crate::{GatewayError, Result};
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct McpsClientHandler;
+#[derive(Debug, Clone)]
+pub(crate) struct McpsClientHandler {
+    protocol_version: ProtocolVersion,
+}
+
+impl McpsClientHandler {
+    pub(crate) fn for_initialize() -> Self {
+        Self {
+            protocol_version: ProtocolVersion::LATEST_WITH_INITIALIZE,
+        }
+    }
+
+    pub(crate) fn for_discover() -> Self {
+        Self {
+            protocol_version: ProtocolVersion::LATEST,
+        }
+    }
+}
+
+impl Default for McpsClientHandler {
+    fn default() -> Self {
+        Self::for_initialize()
+    }
+}
 
 impl ClientHandler for McpsClientHandler {
     fn get_info(&self) -> ClientConfig {
@@ -31,7 +53,17 @@ impl ClientHandler for McpsClientHandler {
             ClientCapabilities::default(),
             Implementation::new("MCPs", env!("CARGO_PKG_VERSION")),
         )
+        .with_protocol_version(self.protocol_version.clone())
     }
+}
+
+pub(crate) fn should_fallback_to_discover(err: &ClientInitializeError) -> bool {
+    matches!(
+        err,
+        ClientInitializeError::JsonRpcError(data)
+            if data.code == ErrorCode::METHOD_NOT_FOUND
+                || data.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+    )
 }
 
 pub(crate) async fn dispatch_peer_rpc(
@@ -325,5 +357,52 @@ impl UpstreamPool {
     pub async fn shutdown(&self) {
         self.http_pool.shutdown_all().await;
         self.stdio_pool.shutdown_all().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::model::ErrorData;
+
+    use super::*;
+
+    #[test]
+    fn initialize_handler_uses_initialize_capable_protocol_version() {
+        let info = McpsClientHandler::for_initialize().get_info();
+        assert!(info.protocol_version.has_initialize());
+        assert_eq!(
+            info.protocol_version,
+            ProtocolVersion::LATEST_WITH_INITIALIZE
+        );
+    }
+
+    #[test]
+    fn discover_handler_uses_latest_protocol_version() {
+        let info = McpsClientHandler::for_discover().get_info();
+        assert_eq!(info.protocol_version, ProtocolVersion::LATEST);
+    }
+
+    #[test]
+    fn fallback_triggers_only_on_method_not_found_or_unsupported_version() {
+        let method_not_found = ClientInitializeError::JsonRpcError(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            "Method not supported",
+            None,
+        ));
+        assert!(should_fallback_to_discover(&method_not_found));
+
+        let unsupported = ClientInitializeError::JsonRpcError(ErrorData::new(
+            ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+            "unsupported",
+            None,
+        ));
+        assert!(should_fallback_to_discover(&unsupported));
+
+        let invalid_params =
+            ClientInitializeError::JsonRpcError(ErrorData::invalid_params("bad", None));
+        assert!(!should_fallback_to_discover(&invalid_params));
+        assert!(!should_fallback_to_discover(
+            &ClientInitializeError::Cancelled
+        ));
     }
 }

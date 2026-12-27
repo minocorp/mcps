@@ -12,8 +12,9 @@ use mcps_core::{
 };
 use mcps_store::Store;
 use rmcp::{
-    RoleClient, ServiceExt,
-    service::RunningService,
+    RoleClient,
+    model::ProtocolVersion,
+    service::{ClientLifecycleMode, ClientServiceExt, RunningService},
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
@@ -24,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     GatewayError, Result,
-    upstream::{McpsClientHandler, dispatch_peer_rpc, map_init_error},
+    upstream::{McpsClientHandler, dispatch_peer_rpc, map_init_error, should_fallback_to_discover},
 };
 
 struct HttpClientEntry {
@@ -230,18 +231,40 @@ async fn connect_http_client(
         }
     }
 
-    let mut config = StreamableHttpClientTransportConfig::with_uri(url)
-        .custom_headers(custom_headers)
-        .reinit_on_expired_session(true);
-    if let Some(token) = &auth.bearer_token {
-        config = config.auth_header(token.clone());
-    }
+    let build_transport = || {
+        let mut config = StreamableHttpClientTransportConfig::with_uri(url)
+            .custom_headers(custom_headers.clone())
+            .reinit_on_expired_session(true);
+        if let Some(token) = &auth.bearer_token {
+            config = config.auth_header(token.clone());
+        }
+        StreamableHttpClientTransport::with_client(http.clone(), config)
+    };
 
-    let transport = StreamableHttpClientTransport::with_client(http.clone(), config);
-    tokio::time::timeout(timeout, McpsClientHandler.serve(transport))
+    let init_res = tokio::time::timeout(
+        timeout,
+        McpsClientHandler::for_initialize()
+            .serve_with_lifecycle(build_transport(), ClientLifecycleMode::Initialize),
+    )
+    .await
+    .map_err(|_| GatewayError::Timeout)?;
+
+    match init_res {
+        Ok(service) => Ok(service),
+        Err(ref err) if should_fallback_to_discover(err) => tokio::time::timeout(
+            timeout,
+            McpsClientHandler::for_discover().serve_with_lifecycle(
+                build_transport(),
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::LATEST],
+                },
+            ),
+        )
         .await
         .map_err(|_| GatewayError::Timeout)?
-        .map_err(|e| map_init_error(server_slug, &e))
+        .map_err(|e| map_init_error(server_slug, &e)),
+        Err(err) => Err(map_init_error(server_slug, &err)),
+    }
 }
 
 async fn resolve_auth(
