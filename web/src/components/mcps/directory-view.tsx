@@ -47,8 +47,8 @@ function normalizeUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '').toLowerCase();
 }
 
-function authLabel(auth: AuthType): string {
-  if (auth === 'oauth') return 'OAuth';
+function authLabel(auth: AuthType, manualClient?: boolean): string {
+  if (auth === 'oauth') return manualClient ? 'OAuth (App)' : 'OAuth';
   if (auth === 'header') return 'API Key';
   return 'Open';
 }
@@ -77,12 +77,14 @@ function scoreCurated(item: CuratedServer, q: string): number {
 export function DirectoryView({
   servers,
   isAdmin,
+  publicUrl,
   onOpenCustom,
   onGoConnected,
   onOpenSecret,
 }: {
   servers: ServerView[];
   isAdmin: boolean;
+  publicUrl: string;
   onOpenCustom: (prefillUrl?: string) => void;
   onGoConnected: () => void;
   onOpenSecret: (view: ServerView) => void;
@@ -108,6 +110,10 @@ export function DirectoryView({
   const [formHeaderName, setFormHeaderName] = useState('Authorization');
   const [formHeaderPrefix, setFormHeaderPrefix] = useState('Bearer ');
   const [formSecretValue, setFormSecretValue] = useState('');
+  const [formClientId, setFormClientId] = useState('');
+  const [formClientSecret, setFormClientSecret] = useState('');
+  const [formScopes, setFormScopes] = useState('');
+  const [showCustomOAuth, setShowCustomOAuth] = useState(false);
   const [busySlug, setBusySlug] = useState<string | null>(null);
 
   useEffect(() => {
@@ -247,6 +253,9 @@ export function DirectoryView({
     setFormAccessMode('everyone');
     setFormGroups('');
     setFormSecretValue('');
+    setFormClientId('');
+    setFormClientSecret('');
+    setFormScopes('');
     const next = nextAvailableSlug(target.item.slug);
     setFormSlug(next.slug);
     setFormDisplayName(next.index > 1 ? `${target.item.name} (${next.index})` : target.item.name);
@@ -255,17 +264,19 @@ export function DirectoryView({
       setFormAuthScope(target.item.auth_scope);
       setFormHeaderName(target.item.header_name ?? 'Authorization');
       setFormHeaderPrefix(target.item.header_prefix ?? 'Bearer ');
+      setShowCustomOAuth(Boolean(target.item.oauth_manual_client));
     } else {
       setFormAuthType('oauth');
       setFormAuthScope('personal');
       setFormHeaderName('Authorization');
       setFormHeaderPrefix('Bearer ');
+      setShowCustomOAuth(false);
     }
   };
 
   const quickAddCurated = async (item: CuratedServer) => {
     if (!isAdmin) return;
-    if (item.auth_type === 'header') {
+    if (item.auth_type === 'header' || item.oauth_manual_client) {
       openInspector({ kind: 'curated', item });
       return;
     }
@@ -310,6 +321,21 @@ export function DirectoryView({
       const description = inspector.item.description;
       const existing = installedBySlug.get(slug.toLowerCase());
 
+      const manualOAuthRequired =
+        inspector.kind === 'curated' && Boolean(inspector.item.oauth_manual_client);
+      const oauthConfig =
+        formAuthType === 'oauth' &&
+        (formClientId.trim() || formClientSecret.trim() || formScopes.trim())
+          ? {
+              client_id: formClientId.trim() || null,
+              client_secret: formClientSecret.trim() || null,
+              scopes: formScopes
+                .split(/[\s,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean),
+            }
+          : undefined;
+
       if (!existing) {
         await apiFetch('/api/v1/servers', {
           method: 'POST',
@@ -321,6 +347,7 @@ export function DirectoryView({
             url,
             auth_type: formAuthType,
             auth_scope: formAuthScope,
+            oauth_config: oauthConfig,
             access_mode: formAccessMode,
             allowed_groups: formGroups
               .split(',')
@@ -346,7 +373,7 @@ export function DirectoryView({
         });
       }
 
-      if (formAuthType === 'oauth') {
+      if (formAuthType === 'oauth' && (!manualOAuthRequired || formClientId.trim())) {
         return {
           redirectUrl: `/auth/upstream/${encodeURIComponent(targetSlug)}/start?return_to=/servers`,
           name,
@@ -526,7 +553,7 @@ export function DirectoryView({
                           {item.name}
                         </span>
                         <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
-                          · {authLabel(item.auth_type)}
+                          · {authLabel(item.auth_type, item.oauth_manual_client)}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-[var(--fg-muted)]">
@@ -583,14 +610,18 @@ export function DirectoryView({
                       </>
                     ) : isAdmin ? (
                       <Button
-                        variant={item.auth_type === 'oauth' ? 'primary' : 'outline'}
+                        variant={
+                          item.auth_type === 'oauth' && !item.oauth_manual_client
+                            ? 'primary'
+                            : 'outline'
+                        }
                         size="sm"
                         disabled={isBusy}
                         onClick={() => void quickAddCurated(item)}
                       >
                         {isBusy ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : item.auth_type === 'oauth' ? (
+                        ) : item.auth_type === 'oauth' && !item.oauth_manual_client ? (
                           'Add & Connect'
                         ) : (
                           'Add'
@@ -930,6 +961,67 @@ export function DirectoryView({
                     </label>
                   </div>
 
+                  {formAuthType === 'oauth' && (
+                    <div className="space-y-2.5">
+                      {!showCustomOAuth ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowCustomOAuth(true)}
+                          className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] underline underline-offset-2 cursor-pointer"
+                        >
+                          Configure custom OAuth client ID (optional)
+                        </button>
+                      ) : (
+                        <div className="space-y-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
+                          <div className="text-xs font-medium text-[var(--fg)]">
+                            {inspector.kind === 'curated' && inspector.item.oauth_manual_client
+                              ? 'OAuth app credentials required'
+                              : 'Custom OAuth app credentials'}
+                          </div>
+                          <p className="text-[11px] text-[var(--fg-muted)]">
+                            This provider requires a pre-registered OAuth app. Add the callback URL
+                            below to your app settings, then paste your credentials.
+                          </p>
+                          <SnippetBox
+                            label="Redirect URI"
+                            value={`${publicUrl.replace(/\/$/, '')}/auth/upstream/callback`}
+                            compact
+                          />
+                          <label className="block space-y-1 text-xs">
+                            <span className="text-[var(--fg-muted)]">Client ID</span>
+                            <Input
+                              value={formClientId}
+                              onChange={(e) => setFormClientId(e.target.value)}
+                              placeholder="OAuth client_id"
+                              className="bg-[var(--surface)] font-mono text-xs"
+                            />
+                          </label>
+                          <label className="block space-y-1 text-xs">
+                            <span className="text-[var(--fg-muted)]">Client secret (optional)</span>
+                            <Input
+                              type="password"
+                              value={formClientSecret}
+                              onChange={(e) => setFormClientSecret(e.target.value)}
+                              placeholder="OAuth client_secret"
+                              className="bg-[var(--surface)] font-mono text-xs"
+                            />
+                          </label>
+                          <label className="block space-y-1 text-xs">
+                            <span className="text-[var(--fg-muted)]">
+                              Scopes (optional, space-separated)
+                            </span>
+                            <Input
+                              value={formScopes}
+                              onChange={(e) => setFormScopes(e.target.value)}
+                              placeholder="Leave blank for provider defaults"
+                              className="bg-[var(--surface)] font-mono text-xs"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {formAuthType === 'header' && (
                     <div className="space-y-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
                       <div className="grid grid-cols-2 gap-2.5">
@@ -1002,7 +1094,12 @@ export function DirectoryView({
                       disabled={!formSlug.trim() || slugConflict || submitInspector.isPending}
                     >
                       {submitInspector.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      {formAuthType === 'oauth'
+                      {formAuthType === 'oauth' &&
+                      !(
+                        inspector.kind === 'curated' &&
+                        inspector.item.oauth_manual_client &&
+                        !formClientId.trim()
+                      )
                         ? 'Add & Connect'
                         : formAuthType === 'header' && formSecretValue.trim()
                           ? 'Add & Save Key'

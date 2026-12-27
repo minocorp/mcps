@@ -29,6 +29,15 @@ export interface MeResponse {
   allow_stdio: boolean;
 }
 
+export interface OAuthServerConfig {
+  client_id?: string | null;
+  client_secret?: string | null;
+  scopes?: string[];
+  resource_url?: string | null;
+  extra_auth_params?: Record<string, string>;
+  omit_resource_param?: boolean;
+}
+
 export interface Server {
   id: string;
   slug: string;
@@ -42,6 +51,7 @@ export interface Server {
   env_keys: string[];
   auth_type: AuthType;
   auth_scope: AuthScope;
+  oauth_config?: OAuthServerConfig;
   access_mode: AccessMode;
   allowed_groups: string[];
   enabled: boolean;
@@ -183,6 +193,7 @@ export interface CuratedServer {
   brand_mono: boolean;
   icon?: string | null;
   featured: boolean;
+  oauth_manual_client?: boolean;
   tags: string[];
 }
 

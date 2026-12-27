@@ -47,6 +47,8 @@ pub(crate) struct CuratedServer {
     #[serde(default)]
     pub(crate) featured: bool,
     #[serde(default)]
+    pub(crate) oauth_manual_client: bool,
+    #[serde(default)]
     pub(crate) tags: Vec<String>,
 }
 

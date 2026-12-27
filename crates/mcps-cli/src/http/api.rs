@@ -49,7 +49,10 @@ pub(crate) async fn list_servers(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
 ) -> Result<impl IntoResponse, ApiError> {
-    let views = state.gateway.list_server_views(&user).await?;
+    let mut views = state.gateway.list_server_views(&user).await?;
+    for view in &mut views {
+        view.server.oauth_config.client_secret = None;
+    }
     Ok(Json(json!({ "servers": views })))
 }
 
@@ -97,7 +100,7 @@ pub(crate) async fn create_server(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| body.slug.clone());
 
-    let server = state
+    let mut server = state
         .gateway
         .store()
         .create_server(CreateServerInput {
@@ -133,6 +136,7 @@ pub(crate) async fn create_server(
         slug: server.slug.clone(),
     });
 
+    server.oauth_config.client_secret = None;
     Ok((StatusCode::CREATED, Json(json!({ "server": server }))))
 }
 
@@ -160,7 +164,22 @@ pub(crate) async fn update_server(
     Path(slug): Path<String>,
     Json(body): Json<UpdateServerBody>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let server = state
+    let merged_oauth = match body.oauth_config {
+        Some(mut incoming) => {
+            if incoming
+                .client_secret
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                && let Some(existing) = state.gateway.store().get_server_by_slug(&slug).await?
+            {
+                incoming.client_secret = existing.oauth_config.client_secret;
+            }
+            Some(incoming)
+        }
+        None => None,
+    };
+
+    let mut server = state
         .gateway
         .store()
         .update_server(
@@ -175,7 +194,7 @@ pub(crate) async fn update_server(
                 env_keys: body.env_keys,
                 auth_type: body.auth_type,
                 auth_scope: body.auth_scope,
-                oauth_config: body.oauth_config,
+                oauth_config: merged_oauth,
                 access_mode: body.access_mode,
                 allowed_groups: body.allowed_groups,
                 enabled: body.enabled,
@@ -190,6 +209,7 @@ pub(crate) async fn update_server(
         slug: server.slug.clone(),
     });
 
+    server.oauth_config.client_secret = None;
     Ok(Json(json!({ "server": server })))
 }
 

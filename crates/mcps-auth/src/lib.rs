@@ -19,6 +19,8 @@ pub enum AuthError {
     BadRequest(String),
     #[error("oauth upstream error: {0}")]
     UpstreamOAuth(String),
+    #[error("upstream authorization server requires manual OAuth client credentials")]
+    ManualClientRequired,
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
     #[error("store error: {0}")]

@@ -229,6 +229,8 @@ pub enum CredentialPayload {
         client_id: String,
         client_secret: Option<String>,
         scopes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_endpoint_auth_method: Option<String>,
     },
 }
 
