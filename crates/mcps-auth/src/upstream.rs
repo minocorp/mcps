@@ -1274,17 +1274,17 @@ mod tests {
 
     #[test]
     fn builds_client_metadata_document_for_cimd() {
-        let doc = client_metadata_document("https://mcps.minocorp.io/");
+        let doc = client_metadata_document("https://mcps.example.com/");
         assert_eq!(
             doc.get("client_id").and_then(Value::as_str),
-            Some("https://mcps.minocorp.io/.well-known/oauth-client.json")
+            Some("https://mcps.example.com/.well-known/oauth-client.json")
         );
         assert_eq!(
             doc.get("redirect_uris")
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
                 .and_then(Value::as_str),
-            Some("https://mcps.minocorp.io/auth/upstream/callback")
+            Some("https://mcps.example.com/auth/upstream/callback")
         );
         assert_eq!(
             doc.get("token_endpoint_auth_method")

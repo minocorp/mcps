@@ -8,9 +8,10 @@ imagePullSecrets: []
 replicas: 1
 
 host: ""
+publicUrl: ""
 
 auth:
-  mode: cloudflare
+  mode: local
   cfTeamDomain: ""
   cfAud: ""
   adminEmails: ""
@@ -19,7 +20,19 @@ auth:
 
 allowStdio: false
 
-otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4317
+otlpEndpoint: ""
+
+env: {}
+
+existingSecrets: []
+
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  tls: []
+  traefikMiddleware:
+    enabled: false
 
 resources:
   requests:
@@ -28,13 +41,11 @@ resources:
   limits:
     memory: 512Mi
 
-secrets:
-  mcps-db:
-    keys: [POSTGRES_PASSWORD]
-    template:
-      DATABASE_URL: 'postgres://mcps:{{ .POSTGRES_PASSWORD }}@postgres.postgres:5432/mcps'
-  mcps-app:
-    keys: [MASTER_KEY, CF_AUD]
-    template:
-      MCPS_MASTER_KEY: '{{ .MASTER_KEY }}'
-      MCPS_CF_AUD: '{{ .CF_AUD }}'
+externalSecrets:
+  enabled: false
+  refreshInterval: 1h
+  storeKind: ClusterSecretStore
+  storeName: ""
+  keyPrefix: ""
+  sharedPrefix: ""
+  items: {}

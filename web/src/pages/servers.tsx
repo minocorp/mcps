@@ -1,16 +1,22 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Compass,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Plug,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
+  SlidersHorizontal,
   Trash2,
   Unlink,
+  Wrench,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -22,6 +28,7 @@ import {
   type TransportKind,
   apiFetch,
 } from '@/lib/api';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -33,17 +40,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BrandIcon } from '@/components/mcps/brand-icon';
 import { SnippetBox } from '@/components/mcps/snippet-box';
 import { ConnectionStatusDot } from '@/components/mcps/status-dot';
 
-const DirectoryView = lazy(() =>
-  import('@/components/mcps/directory-view').then((m) => ({ default: m.DirectoryView })),
-);
-
-type ServersSubTab = 'connected' | 'directory';
+type StatusFilter = 'all' | 'connected' | 'needs_setup' | 'disabled';
 
 function deriveSlugFromUrl(raw: string): string {
   try {
@@ -65,6 +68,13 @@ function authLabel(auth: AuthType): string {
   return 'Open';
 }
 
+function serverEndpoint(view: ServerView): string {
+  const { server } = view;
+  if (server.url) return server.url;
+  if (server.builtin_kind) return `builtin://${server.builtin_kind}`;
+  return `${server.command ?? ''} ${server.args.join(' ')}`.trim();
+}
+
 export function ServersPage({
   me,
   search,
@@ -76,8 +86,10 @@ export function ServersPage({
 }) {
   const qc = useQueryClient();
   const isAdmin = me.user.role === 'admin';
-  const subTab: ServersSubTab =
-    new URLSearchParams(search).get('tab') === 'directory' ? 'directory' : 'connected';
+
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [detailSlug, setDetailSlug] = useState<string | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
   const [secretTarget, setSecretTarget] = useState<ServerView | null>(null);
@@ -104,10 +116,6 @@ export function ServersPage({
   const [authScope, setAuthScope] = useState<AuthScope>('personal');
   const [accessMode, setAccessMode] = useState<AccessMode>('everyone');
   const [allowedGroups, setAllowedGroups] = useState('');
-
-  const changeSubTab = (next: ServersSubTab) => {
-    onNavigate(next === 'directory' ? '/servers?tab=directory' : '/servers');
-  };
 
   const resetCustomForm = () => {
     setSlug('');
@@ -191,7 +199,6 @@ export function ServersPage({
       toast.success('Server added');
       setAddOpen(false);
       resetCustomForm();
-      changeSubTab('connected');
       void qc.invalidateQueries({ queryKey: ['servers'] });
     },
     onError: (e: Error) => toast.error(e.message),
@@ -226,6 +233,7 @@ export function ServersPage({
     onSuccess: () => {
       toast.success('Server deleted');
       setDeleteTarget(null);
+      setDetailSlug(null);
       void qc.invalidateQueries({ queryKey: ['servers'] });
       void qc.invalidateQueries({ queryKey: ['tools'] });
     },
@@ -297,6 +305,45 @@ export function ServersPage({
   });
 
   const servers = data?.servers ?? [];
+  const detailView = detailSlug
+    ? (servers.find((v) => v.server.slug === detailSlug) ?? null)
+    : null;
+
+  const stats = useMemo(() => {
+    let connected = 0;
+    let needsSetup = 0;
+    let disabled = 0;
+    let totalTools = 0;
+    for (const v of servers) {
+      totalTools += v.tool_count;
+      if (!v.server.enabled) disabled += 1;
+      else if (v.status === 'connected') connected += 1;
+      else needsSetup += 1;
+    }
+    return { connected, needsSetup, disabled, totalTools };
+  }, [servers]);
+
+  const filteredServers = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return servers.filter((v) => {
+      if (statusFilter === 'connected' && (!v.server.enabled || v.status !== 'connected')) {
+        return false;
+      }
+      if (statusFilter === 'needs_setup' && (!v.server.enabled || v.status === 'connected')) {
+        return false;
+      }
+      if (statusFilter === 'disabled' && v.server.enabled) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        v.server.display_name.toLowerCase().includes(q) ||
+        v.server.slug.toLowerCase().includes(q) ||
+        serverEndpoint(v).toLowerCase().includes(q)
+      );
+    });
+  }, [servers, query, statusFilter]);
+
   const canCreateCustom =
     Boolean(slug.trim()) &&
     (transport === 'http' ? Boolean(url.trim()) : Boolean(command.trim()));
@@ -309,205 +356,262 @@ export function ServersPage({
             Servers
           </h1>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
-            Connect upstream MCP servers once and expose them through one unified endpoint.
+            {servers.length === 0 ? (
+              'Connect upstream MCP servers once and serve them through one unified endpoint.'
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>
+                  {stats.connected} connected
+                </span>
+                {stats.needsSetup > 0 && (
+                  <>
+                    <span className="text-[var(--fg-subtle)]">·</span>
+                    <span className="text-[var(--status-warn)]">
+                      {stats.needsSetup} need setup
+                    </span>
+                  </>
+                )}
+                <span className="text-[var(--fg-subtle)]">·</span>
+                <span className="font-mono">{stats.totalTools} tools</span>
+              </span>
+            )}
           </p>
         </div>
-        {isAdmin && subTab === 'connected' && (
+        {isAdmin && (
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => openCustomDialog()}>
               <Plus className="h-3.5 w-3.5" />
               Custom URL
             </Button>
-            <Button variant="primary" onClick={() => changeSubTab('directory')}>
+            <Button variant="primary" onClick={() => onNavigate('/directory')}>
               <Compass className="h-3.5 w-3.5" />
-              Directory
+              Add servers
             </Button>
           </div>
         )}
       </div>
 
-      <Tabs value={subTab} onValueChange={(v) => changeSubTab(v as ServersSubTab)}>
-        <TabsList>
-          <TabsTrigger value="connected">Connected ({servers.length})</TabsTrigger>
-          <TabsTrigger value="directory">Directory</TabsTrigger>
-        </TabsList>
+      {isLoading && (
+        <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+          <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+        </div>
+      )}
 
-        <TabsContent value="connected" className="pt-5 space-y-5">
-          <SnippetBox label="MCP endpoint" value={me.mcp_url} compact />
+      {!isLoading && servers.length === 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-subtle)]">
+                Step 1
+              </div>
+              <h2 className="text-[14px] font-semibold text-[var(--fg)]">
+                Add your first MCP servers
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--fg-muted)]">
+                Install one-click suites like Google Workspace or pick from 350+ curated remote,
+                built-in Rust, and container servers.
+              </p>
+            </div>
+            {isAdmin ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="primary" size="sm" onClick={() => onNavigate('/directory')}>
+                  <Compass className="h-3.5 w-3.5" />
+                  Browse Directory
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => openCustomDialog()}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Custom URL
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--fg-subtle)]">
+                Ask a workspace admin to register servers for your team.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-subtle)]">
+                Step 2
+              </div>
+              <h2 className="text-[14px] font-semibold text-[var(--fg)]">
+                Connect your coding agents
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--fg-muted)]">
+                Point Claude Code, Cursor, Codex, or Antigravity to one URL and sign in once with
+                OAuth 2.1.
+              </p>
+            </div>
+            <SnippetBox value={me.mcp_url} compact />
+            <Button variant="outline" size="sm" onClick={() => onNavigate('/connect')}>
+              <Plug className="h-3.5 w-3.5" />
+              Open setup guides
+              <ArrowRight className="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && servers.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
+              {(
+                [
+                  ['all', `All (${servers.length})`],
+                  ['connected', `Connected (${stats.connected})`],
+                  ['needs_setup', `Needs setup (${stats.needsSetup})`],
+                  ['disabled', `Disabled (${stats.disabled})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setStatusFilter(id)}
+                  className={cn(
+                    'whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
+                    statusFilter === id
+                      ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+                      : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="relative sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter servers..."
+                className="pl-8 pr-8"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
 
           <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-            {isLoading && (
-              <div className="space-y-3 p-4">
-                <div className="h-11 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
-                <div className="h-11 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+            {filteredServers.length === 0 ? (
+              <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
+                No servers match the current filter.
               </div>
-            )}
-            {!isLoading && servers.length === 0 && (
-              <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
-                <p className="max-w-sm text-xs text-[var(--fg-muted)]">
-                  No MCP servers connected yet. Pick from verified remote servers in the Directory
-                  or add a custom URL.
-                </p>
-                {isAdmin && (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button variant="primary" size="sm" onClick={() => changeSubTab('directory')}>
-                      <Compass className="h-3.5 w-3.5" />
-                      Browse Directory
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => openCustomDialog()}>
-                      <Plus className="h-3.5 w-3.5" />
-                      Custom URL
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )}
-            {servers.map((view) => {
-              const { server } = view;
-              const canManageCred = server.auth_scope === 'personal' || isAdmin;
-              const isRefreshing = refreshingSlug === server.slug;
-              const accessLabel =
-                server.access_mode === 'admins'
-                  ? 'Admins only'
-                  : server.access_mode === 'groups'
-                    ? server.allowed_groups.join(', ')
-                    : null;
+            ) : (
+              filteredServers.map((view) => {
+                const { server } = view;
+                const canManageCred = server.auth_scope === 'personal' || isAdmin;
+                const needsAction = view.status === 'needs_login' || view.status === 'error';
+                const accessLabel =
+                  server.access_mode === 'admins'
+                    ? 'Admins only'
+                    : server.access_mode === 'groups'
+                      ? server.allowed_groups.join(', ')
+                      : null;
 
-              return (
-                <div
-                  key={server.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-[var(--surface-hover)]/50"
-                >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <BrandIcon
-                      slug={server.slug}
-                      url={server.url}
-                      name={server.display_name}
-                      size="sm"
-                      className="mt-0.5"
-                    />
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-[13px] font-medium text-[var(--fg)]">
-                          {server.display_name}
-                        </span>
-                        <span className="font-mono text-xs text-[var(--fg-subtle)]">
-                          {server.slug}
-                        </span>
-                        <ConnectionStatusDot status={view.status} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--fg-muted)]">
-                        <span>{authLabel(server.auth_type)}</span>
-                        <span className="text-[var(--fg-subtle)]">·</span>
-                        <span className="capitalize">{server.auth_scope}</span>
-                        {server.transport === 'stdio' && (
-                          <>
-                            <span className="text-[var(--fg-subtle)]">·</span>
-                            <span>stdio</span>
-                          </>
+                return (
+                  <div
+                    key={server.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setDetailSlug(server.slug)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setDetailSlug(server.slug);
+                      }
+                    }}
+                    className={cn(
+                      'flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-[var(--surface-hover)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] cursor-pointer',
+                      !server.enabled && 'opacity-65',
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <BrandIcon
+                        slug={server.slug}
+                        url={server.url}
+                        name={server.display_name}
+                        size="sm"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="truncate text-[13px] font-medium text-[var(--fg)]">
+                            {server.display_name}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                            {server.slug}
+                          </span>
+                          <ConnectionStatusDot status={view.status} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--fg-muted)]">
+                          <span>{authLabel(server.auth_type)}</span>
+                          <span className="text-[var(--fg-subtle)]">·</span>
+                          <span className="capitalize">{server.auth_scope}</span>
+                          {server.transport !== 'http' && (
+                            <>
+                              <span className="text-[var(--fg-subtle)]">·</span>
+                              <span>{server.transport === 'builtin' ? 'Built-in' : 'stdio'}</span>
+                            </>
+                          )}
+                          <span className="text-[var(--fg-subtle)]">·</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigate(`/tools?server=${encodeURIComponent(server.slug)}`);
+                            }}
+                            className="font-mono text-[11px] text-[var(--fg-muted)] transition-colors hover:text-[var(--fg)] hover:underline underline-offset-2 cursor-pointer"
+                          >
+                            {view.tool_count} {view.tool_count === 1 ? 'tool' : 'tools'}
+                          </button>
+                          {accessLabel && (
+                            <>
+                              <span className="text-[var(--fg-subtle)]">·</span>
+                              <span>{accessLabel}</span>
+                            </>
+                          )}
+                        </div>
+                        {view.last_error && (
+                          <div className="truncate text-xs text-[var(--status-error)]">
+                            {view.last_error}
+                          </div>
                         )}
-                        {server.transport === 'builtin' && (
-                          <>
-                            <span className="text-[var(--fg-subtle)]">·</span>
-                            <span>built-in</span>
-                          </>
-                        )}
-                        <span className="text-[var(--fg-subtle)]">·</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNavigate(`/tools?server=${encodeURIComponent(server.slug)}`)
-                          }
-                          className="font-mono text-[11px] text-[var(--fg-muted)] transition-colors hover:text-[var(--fg)] hover:underline underline-offset-2 cursor-pointer"
-                        >
-                          {view.tool_count} {view.tool_count === 1 ? 'tool' : 'tools'}
-                        </button>
-                        {accessLabel && (
-                          <>
-                            <span className="text-[var(--fg-subtle)]">·</span>
-                            <span>{accessLabel}</span>
-                          </>
-                        )}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-[var(--fg-subtle)]">
-                        {server.url ??
-                          (server.builtin_kind
-                            ? `builtin://${server.builtin_kind}`
-                            : `${server.command ?? ''} ${server.args.join(' ')}`)}
-                      </div>
-                      {view.last_error && (
-                        <div className="text-xs text-[var(--status-error)]">{view.last_error}</div>
-                      )}
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {server.auth_type === 'oauth' && canManageCred && (
-                      <Button
-                        variant={
-                          view.status === 'needs_login' || view.status === 'error'
-                            ? 'primary'
-                            : 'outline'
-                        }
-                        size="sm"
-                        className="min-h-9 sm:min-h-7"
-                        asChild
-                      >
-                        <a href={`/auth/upstream/${server.slug}/start?return_to=/servers`}>
-                          <ExternalLink className="h-3 w-3" />
-                          {view.status === 'connected' ? 'Reconnect' : 'Connect'}
-                        </a>
-                      </Button>
-                    )}
-                    {server.auth_type === 'header' && canManageCred && (
-                      <Button
-                        variant={view.status === 'needs_login' ? 'primary' : 'outline'}
-                        size="sm"
-                        className="min-h-9 sm:min-h-7"
-                        onClick={() => openSecretDialog(view)}
-                      >
-                        <KeyRound className="h-3 w-3" />
-                        Set key
-                      </Button>
-                    )}
-                    {view.status === 'connected' && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={isRefreshing}
-                        onClick={() => refreshMutation.mutate(server.slug)}
-                        aria-label={`Refresh ${server.display_name} tools`}
-                        title="Refresh tools"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                      </Button>
-                    )}
-                    {server.auth_type !== 'none' &&
-                      view.status !== 'needs_login' &&
-                      canManageCred && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setDisconnectTarget(view)}
-                          aria-label={`Disconnect ${server.display_name}`}
-                          title="Disconnect credential"
-                        >
-                          <Unlink className="h-3.5 w-3.5" />
+                    <div
+                      className="flex items-center gap-2 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {server.auth_type === 'oauth' && canManageCred && needsAction && (
+                        <Button variant="primary" size="sm" asChild>
+                          <a href={`/auth/upstream/${server.slug}/start?return_to=/servers`}>
+                            <ExternalLink className="h-3 w-3" />
+                            Connect
+                          </a>
                         </Button>
                       )}
-                    {server.auth_type === 'oauth' && isAdmin && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => openOAuthDialog(view)}
-                        aria-label={`Configure OAuth for ${server.display_name}`}
-                        title="Configure OAuth app credentials"
-                      >
-                        <Settings2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                    {isAdmin && (
-                      <>
+                      {server.auth_type === 'header' && canManageCred && needsAction && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => openSecretDialog(view)}
+                        >
+                          <KeyRound className="h-3 w-3" />
+                          Set key
+                        </Button>
+                      )}
+                      {isAdmin && (
                         <Switch
                           checked={server.enabled}
                           aria-label={`Enable ${server.display_name}`}
@@ -515,46 +619,182 @@ export function ServersPage({
                             toggleMutation.mutate({ s: server.slug, enabled })
                           }
                         />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setDeleteTarget(view)}
-                          aria-label={`Delete ${server.display_name}`}
-                          title="Delete server"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </>
-                    )}
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setDetailSlug(server.slug)}
+                        aria-label={`Manage ${server.display_name}`}
+                        title="Manage server"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
-        </TabsContent>
+        </div>
+      )}
 
-        <TabsContent value="directory" className="pt-5">
-          <Suspense
-            fallback={
-              <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-                <div className="h-11 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
-                <div className="h-11 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+      <Sheet open={detailView !== null} onOpenChange={(o) => !o && setDetailSlug(null)}>
+        {detailView && (
+          <SheetContent
+            title={detailView.server.display_name}
+            subtitle={detailView.server.slug}
+            subtitleMono
+            footer={
+              <div className="flex items-center justify-between gap-2">
+                {isAdmin ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => setDeleteTarget(detailView)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete server
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button variant="outline" size="sm" onClick={() => setDetailSlug(null)}>
+                  Done
+                </Button>
               </div>
             }
           >
-            <DirectoryView
-              servers={servers}
-              isAdmin={isAdmin}
-              allowStdio={me.allow_stdio}
-              publicUrl={me.public_url}
-              onOpenCustom={openCustomDialog}
-              onGoConnected={() => changeSubTab('connected')}
-              onOpenSecret={openSecretDialog}
-              onNavigate={onNavigate}
-            />
-          </Suspense>
-        </TabsContent>
-      </Tabs>
+            {(() => {
+              const { server } = detailView;
+              const canManageCred = server.auth_scope === 'personal' || isAdmin;
+              const isRefreshing = refreshingSlug === server.slug;
+              return (
+                <div className="space-y-5 text-xs">
+                  <div className="grid grid-cols-2 gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5">
+                    <div>
+                      <div className="text-[11px] text-[var(--fg-muted)]">Status</div>
+                      <div className="mt-1">
+                        <ConnectionStatusDot status={detailView.status} />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--fg-muted)]">Tools</div>
+                      <div className="mt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailSlug(null);
+                            onNavigate(`/tools?server=${encodeURIComponent(server.slug)}`);
+                          }}
+                          className="inline-flex items-center gap-1 font-mono text-[var(--fg)] hover:underline underline-offset-2 cursor-pointer"
+                        >
+                          <Wrench className="h-3 w-3 text-[var(--fg-muted)]" />
+                          {detailView.tool_count} tools
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--fg-muted)]">Authentication</div>
+                      <div className="mt-1 capitalize text-[var(--fg)]">
+                        {authLabel(server.auth_type)} · {server.auth_scope}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--fg-muted)]">Transport &amp; Access</div>
+                      <div className="mt-1 capitalize text-[var(--fg)]">
+                        {server.transport} · {server.access_mode}
+                      </div>
+                    </div>
+                  </div>
+
+                  <SnippetBox
+                    label={
+                      server.transport === 'builtin'
+                        ? 'Built-in connector'
+                        : server.transport === 'stdio'
+                          ? 'Container command'
+                          : 'Endpoint URL'
+                    }
+                    value={serverEndpoint(detailView)}
+                    compact
+                  />
+
+                  {detailView.last_error && (
+                    <div className="rounded-md border border-[var(--status-error)]/30 bg-[var(--status-error)]/10 p-3 font-mono text-[11px] text-[var(--status-error)] break-words">
+                      {detailView.last_error}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 border-t border-[var(--border)] pt-4">
+                    <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
+                      Actions
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {server.auth_type === 'oauth' && canManageCred && (
+                        <Button
+                          variant={detailView.status === 'connected' ? 'outline' : 'primary'}
+                          size="sm"
+                          asChild
+                        >
+                          <a href={`/auth/upstream/${server.slug}/start?return_to=/servers`}>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            {detailView.status === 'connected' ? 'Reconnect OAuth' : 'Connect OAuth'}
+                          </a>
+                        </Button>
+                      )}
+                      {server.auth_type === 'header' && canManageCred && (
+                        <Button
+                          variant={detailView.status === 'connected' ? 'outline' : 'primary'}
+                          size="sm"
+                          onClick={() => openSecretDialog(detailView)}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          {detailView.status === 'connected' ? 'Update API key' : 'Set API key'}
+                        </Button>
+                      )}
+                      {detailView.status === 'connected' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={isRefreshing}
+                          onClick={() => refreshMutation.mutate(server.slug)}
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                          />
+                          {isRefreshing ? 'Refreshing...' : 'Refresh tools'}
+                        </Button>
+                      )}
+                      {server.auth_type === 'oauth' && isAdmin && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openOAuthDialog(detailView)}
+                        >
+                          <Settings2 className="h-3.5 w-3.5" />
+                          OAuth settings
+                        </Button>
+                      )}
+                      {server.auth_type !== 'none' &&
+                        detailView.status !== 'needs_login' &&
+                        canManageCred && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDisconnectTarget(detailView)}
+                          >
+                            <Unlink className="h-3.5 w-3.5" />
+                            Disconnect
+                          </Button>
+                        )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </SheetContent>
+        )}
+      </Sheet>
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent

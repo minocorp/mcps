@@ -28,9 +28,9 @@ DATABASE_URL=postgres://mcps:mcps@127.0.0.1:5432/mcps \
 
 ```sh
 mcps serve
-mcps connect https://mcps.minocorp.io/mcp
+mcps connect https://mcps.example.com/mcp
 mcps connect --only claude,antigravity --dry-run
-mcps import https://mcps.minocorp.io
+mcps import https://mcps.example.com
 mcps tools [query]
 mcps call <server> <tool> [json-args]
 ```

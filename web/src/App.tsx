@@ -1,18 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
-import { ApiHttpError, type Approval, type MeResponse, apiFetch } from '@/lib/api';
+import { ApiHttpError, type Approval, type MeResponse, type ServerView, apiFetch } from '@/lib/api';
 import { useTheme } from '@/lib/theme';
 import { Button } from '@/components/ui/button';
 import { McpsLogo } from '@/components/mcps/brand-mark';
 import { Layout, type NavTab } from '@/components/mcps/layout';
 import { ActivityPage } from '@/pages/activity';
+import { ConnectPage } from '@/pages/connect';
 import { ConsentPage } from '@/pages/consent';
+import { GovernancePage } from '@/pages/governance';
 import { ServersPage } from '@/pages/servers';
+import { SettingsPage } from '@/pages/settings';
 import { SkillsPage } from '@/pages/skills';
-import { TeamPage } from '@/pages/team';
 import { ToolsPage } from '@/pages/tools';
+
+const DirectoryPage = lazy(() =>
+  import('@/pages/directory').then((m) => ({ default: m.DirectoryPage })),
+);
 
 interface RouteState {
   pathname: string;
@@ -26,29 +32,53 @@ function readRoute(): RouteState {
   };
 }
 
-function tabFromPath(pathname: string): NavTab {
+function tabFromRoute(route: RouteState, isAdmin: boolean): NavTab {
+  const { pathname, search } = route;
+  const sub = new URLSearchParams(search).get('tab');
+
+  if (pathname.startsWith('/directory')) return 'directory';
+  if (pathname.startsWith('/servers') && sub === 'directory') return 'directory';
   if (pathname.startsWith('/skills')) return 'skills';
   if (pathname.startsWith('/tools')) return 'tools';
   if (pathname.startsWith('/activity')) return 'activity';
-  if (pathname.startsWith('/team')) return 'team';
+  if (pathname.startsWith('/approvals') || pathname.startsWith('/rules')) return 'approvals';
+  if (pathname.startsWith('/connect')) return 'connect';
+  if (pathname.startsWith('/settings')) return isAdmin ? 'settings' : 'connect';
+  if (pathname.startsWith('/team')) {
+    if (sub === 'approvals' || sub === 'rules') return 'approvals';
+    if (isAdmin && (sub === 'providers' || sub === 'users' || sub === 'webhook')) {
+      return 'settings';
+    }
+    return 'connect';
+  }
   return 'servers';
 }
 
-function pageTitle(route: RouteState, signedIn: boolean): string {
+function pageTitle(route: RouteState, signedIn: boolean, isAdmin: boolean): string {
   if (!signedIn) return 'Sign in · MCPs';
   if (route.pathname.startsWith('/consent')) {
     const client = new URLSearchParams(route.search).get('client_name');
     return client ? `Authorize ${client} · MCPs` : 'Authorize · MCPs';
   }
-  const tab = tabFromPath(route.pathname);
-  if (tab === 'servers') {
-    const sub = new URLSearchParams(route.search).get('tab');
-    return sub === 'directory' ? 'Directory · MCPs' : 'Servers · MCPs';
+  const tab = tabFromRoute(route, isAdmin);
+  switch (tab) {
+    case 'directory':
+      return 'Directory · MCPs';
+    case 'skills':
+      return 'Skills · MCPs';
+    case 'tools':
+      return 'Tools · MCPs';
+    case 'activity':
+      return 'Activity · MCPs';
+    case 'approvals':
+      return 'Approvals · MCPs';
+    case 'connect':
+      return 'Connect · MCPs';
+    case 'settings':
+      return 'Settings · MCPs';
+    default:
+      return 'Servers · MCPs';
   }
-  if (tab === 'skills') return 'Skills · MCPs';
-  if (tab === 'tools') return 'Tools · MCPs';
-  if (tab === 'activity') return 'Activity · MCPs';
-  return 'Team · MCPs';
 }
 
 export function App() {
@@ -78,15 +108,23 @@ export function App() {
     retry: false,
   });
 
+  const serversQuery = useQuery({
+    queryKey: ['servers'],
+    enabled: Boolean(meQuery.data),
+    queryFn: () => apiFetch<{ servers: ServerView[] }>('/api/v1/servers'),
+  });
+
   const approvalsQuery = useQuery({
     queryKey: ['approvals'],
     enabled: Boolean(meQuery.data),
     queryFn: () => apiFetch<{ approvals: Approval[] }>('/api/v1/approvals'),
   });
 
+  const isAdmin = meQuery.data?.user.role === 'admin';
+
   useEffect(() => {
-    document.title = pageTitle(route, Boolean(meQuery.data));
-  }, [route, meQuery.data]);
+    document.title = pageTitle(route, Boolean(meQuery.data), Boolean(isAdmin));
+  }, [route, meQuery.data, isAdmin]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -205,7 +243,8 @@ export function App() {
     );
   }
 
-  const tab = tabFromPath(route.pathname);
+  const tab = tabFromRoute(route, isAdmin);
+  const serverCount = serversQuery.data?.servers.length ?? 0;
   const pendingApprovals = (approvalsQuery.data?.approvals ?? []).filter(
     (a) => a.status === 'pending',
   ).length;
@@ -216,6 +255,7 @@ export function App() {
         me={meQuery.data}
         activeTab={tab}
         onNavigate={(p) => navigate(p)}
+        serverCount={serverCount}
         pendingApprovals={pendingApprovals}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -223,11 +263,33 @@ export function App() {
         {tab === 'servers' && (
           <ServersPage me={meQuery.data} search={route.search} onNavigate={navigate} />
         )}
+        {tab === 'directory' && (
+          <Suspense
+            fallback={
+              <div className="space-y-4">
+                <div className="h-8 w-40 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                <div className="h-10 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                <div className="h-44 rounded-lg bg-[var(--surface-subtle)] animate-pulse" />
+              </div>
+            }
+          >
+            <DirectoryPage me={meQuery.data} search={route.search} onNavigate={navigate} />
+          </Suspense>
+        )}
         {tab === 'skills' && <SkillsPage me={meQuery.data} />}
         {tab === 'tools' && <ToolsPage me={meQuery.data} search={route.search} />}
         {tab === 'activity' && <ActivityPage />}
-        {tab === 'team' && (
-          <TeamPage me={meQuery.data} search={route.search} onNavigate={navigate} />
+        {tab === 'approvals' && (
+          <GovernancePage
+            me={meQuery.data}
+            pathname={route.pathname}
+            search={route.search}
+            onNavigate={navigate}
+          />
+        )}
+        {tab === 'connect' && <ConnectPage me={meQuery.data} />}
+        {tab === 'settings' && isAdmin && (
+          <SettingsPage me={meQuery.data} search={route.search} onNavigate={navigate} />
         )}
       </Layout>
       {toaster}

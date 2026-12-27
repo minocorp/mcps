@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, Copy, Search, X } from 'lucide-react';
 import { type ActivityRecord, type ActivityStatus, apiFetch } from '@/lib/api';
@@ -21,7 +21,9 @@ const STATUS_FILTERS: Array<{ id: StatusFilter; label: string }> = [
 function matchesStatus(status: ActivityStatus, filter: StatusFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'ok') return status === 'ok';
-  if (filter === 'errors') return status === 'error' || status === 'timeout' || status === 'auth_required';
+  if (filter === 'errors') {
+    return status === 'error' || status === 'timeout' || status === 'auth_required';
+  }
   if (filter === 'denied') return status === 'denied';
   return status === 'pending_approval';
 }
@@ -41,31 +43,48 @@ function formatCompactTime(iso: string): string {
 }
 
 export function ActivityPage() {
-  const [serverFilter, setServerFilter] = useState('');
-  const [debouncedServer, setDebouncedServer] = useState('');
+  const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selected, setSelected] = useState<ActivityRecord | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      setDebouncedServer(serverFilter.trim());
-    }, 220);
-    return () => window.clearTimeout(id);
-  }, [serverFilter]);
-
   const { data, isLoading } = useQuery({
-    queryKey: ['activity', debouncedServer],
-    queryFn: () =>
-      apiFetch<{ activity: ActivityRecord[] }>(
-        `/api/v1/activity?limit=150${debouncedServer ? `&server=${encodeURIComponent(debouncedServer)}` : ''}`,
-      ),
+    queryKey: ['activity'],
+    queryFn: () => apiFetch<{ activity: ActivityRecord[] }>('/api/v1/activity?limit=200'),
   });
 
+  const all = data?.activity ?? [];
+
+  const counts = useMemo(() => {
+    const out: Record<StatusFilter, number> = {
+      all: all.length,
+      ok: 0,
+      errors: 0,
+      denied: 0,
+      pending: 0,
+    };
+    for (const item of all) {
+      if (matchesStatus(item.status, 'ok')) out.ok += 1;
+      else if (matchesStatus(item.status, 'errors')) out.errors += 1;
+      else if (matchesStatus(item.status, 'denied')) out.denied += 1;
+      else if (matchesStatus(item.status, 'pending')) out.pending += 1;
+    }
+    return out;
+  }, [all]);
+
   const rows = useMemo(() => {
-    const all = data?.activity ?? [];
-    return all.filter((item) => matchesStatus(item.status, statusFilter));
-  }, [data?.activity, statusFilter]);
+    const q = query.trim().toLowerCase();
+    return all.filter((item) => {
+      if (!matchesStatus(item.status, statusFilter)) return false;
+      if (!q) return true;
+      return (
+        item.server_slug.toLowerCase().includes(q) ||
+        item.tool_name.toLowerCase().includes(q) ||
+        item.agent_name.toLowerCase().includes(q) ||
+        (item.user_email ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [all, statusFilter, query]);
 
   const copyText = async (field: string, value: string) => {
     try {
@@ -78,28 +97,58 @@ export function ActivityPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[var(--fg)]">
-            Activity
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[var(--fg)]">
+              Activity
+            </h1>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)] animate-pulse" />
+              Live
+            </span>
+          </div>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
-            Live stream of tool calls across connected agents. Sensitive fields are redacted.
+            Real-time audit stream of tool invocations across connected agents. Sensitive arguments
+            are redacted.
           </p>
         </div>
-        <div className="relative sm:w-56">
+      </div>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
+          {STATUS_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setStatusFilter(f.id)}
+              className={cn(
+                'whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
+                statusFilter === f.id
+                  ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+                  : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
+              )}
+            >
+              {f.label}{' '}
+              <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                {counts[f.id]}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="relative sm:w-64">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
           <Input
-            placeholder="Filter by server..."
-            value={serverFilter}
-            onChange={(e) => setServerFilter(e.target.value)}
+            placeholder="Filter server, tool, or agent..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
             className="pl-8 pr-8"
           />
-          {serverFilter && (
+          {query && (
             <button
               type="button"
-              onClick={() => setServerFilter('')}
+              onClick={() => setQuery('')}
               aria-label="Clear filter"
               className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
             >
@@ -107,24 +156,6 @@ export function ActivityPage() {
             </button>
           )}
         </div>
-      </div>
-
-      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
-        {STATUS_FILTERS.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setStatusFilter(f.id)}
-            className={cn(
-              'whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
-              statusFilter === f.id
-                ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
-                : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
-            )}
-          >
-            {f.label}
-          </button>
-        ))}
       </div>
 
       <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
@@ -136,7 +167,9 @@ export function ActivityPage() {
         )}
         {!isLoading && rows.length === 0 && (
           <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
-            No tool calls recorded yet.
+            {all.length === 0
+              ? 'No tool calls recorded yet. Invocations from connected agents or the Tools playground will stream here.'
+              : 'No events match the current filter.'}
           </div>
         )}
         {rows.map((item) => (
@@ -184,7 +217,9 @@ export function ActivityPage() {
       <Sheet open={selected !== null} onOpenChange={(o) => !o && setSelected(null)}>
         <SheetContent
           title={selected ? `${selected.server_slug}__${selected.tool_name}` : ''}
-          subtitle={selected ? `${selected.user_email ?? 'unknown'} · ${selected.agent_name}` : undefined}
+          subtitle={
+            selected ? `${selected.user_email ?? 'unknown'} · ${selected.agent_name}` : undefined
+          }
         >
           {selected && (
             <div className="space-y-4 text-xs">

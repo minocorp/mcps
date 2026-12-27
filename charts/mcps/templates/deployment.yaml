@@ -34,7 +34,7 @@ spec:
             - name: MCPS_LISTEN
               value: "0.0.0.0:4242"
             - name: MCPS_PUBLIC_URL
-              value: {{ printf "https://%s" (required "host is required" .Values.host) | quote }}
+              value: {{ .Values.publicUrl | default (ternary (printf "https://%s" .Values.host) "http://127.0.0.1:4242" (ne .Values.host "")) | quote }}
             - name: MCPS_AUTH
               value: {{ .Values.auth.mode | quote }}
             - name: MCPS_ALLOW_STDIO
@@ -63,13 +63,28 @@ spec:
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.otlpEndpoint | quote }}
             {{- end }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- $secretRefs := list }}
+          {{- range .Values.existingSecrets }}
+          {{- $secretRefs = append $secretRefs . }}
+          {{- end }}
+          {{- if .Values.externalSecrets.enabled }}
+          {{- range $name, $_ := .Values.externalSecrets.items }}
+          {{- if ne $name "ghcr" }}
+          {{- $secretRefs = append $secretRefs $name }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- if $secretRefs }}
           envFrom:
-            {{- range $name, $_ := .Values.secrets }}
-            {{- if ne $name "ghcr" }}
+            {{- range $secretRefs }}
             - secretRef:
-                name: {{ $name }}
+                name: {{ . }}
             {{- end }}
-            {{- end }}
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz

@@ -262,7 +262,7 @@ fn sec_edgar() -> RestConnectorSpec {
         default_base_url: "https://data.sec.gov",
         config_url_key: None,
         auth_placement: AuthPlacement::Header,
-        default_headers: &[("User-Agent", "mcps-hub/0.1 (contact@minocorp.io)")],
+        default_headers: &[("User-Agent", "mcps/0.1 (+https://github.com/minocorp/mcps)")],
         tools: vec![
             RestTool::get(
                 "get_company_submissions",
