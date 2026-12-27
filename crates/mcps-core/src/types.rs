@@ -216,6 +216,10 @@ impl CredOwner {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "credential payload is rarely allocated in bulk"
+)]
 pub enum CredentialPayload {
     Header {
         headers: BTreeMap<String, String>,
@@ -231,6 +235,8 @@ pub enum CredentialPayload {
         scopes: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token_endpoint_auth_method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issuer: Option<String>,
     },
 }
 

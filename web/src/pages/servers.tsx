@@ -757,8 +757,8 @@ export function ServersPage({
           title={`Configure OAuth · ${oauthTarget?.server.display_name ?? ''}`}
           description={
             oauthAutoPrompted
-              ? 'This provider does not support Dynamic Client Registration. Register an OAuth app with the callback URL below and enter your credentials.'
-              : 'Configure pre-registered OAuth app credentials, scopes, or resource parameter behavior.'
+              ? 'This provider requires a pre-registered OAuth app. Add the callback URL below and enter your credentials (encrypted at rest), or set MCPS_OAUTH_<SLUG>_CLIENT_ID in the server environment.'
+              : 'Configure pre-registered OAuth app credentials (encrypted at rest), scopes, or resource parameter behavior.'
           }
         >
           <form

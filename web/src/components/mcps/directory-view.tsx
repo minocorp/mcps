@@ -47,10 +47,14 @@ function normalizeUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '').toLowerCase();
 }
 
-function authLabel(auth: AuthType, manualClient?: boolean): string {
-  if (auth === 'oauth') return manualClient ? 'OAuth (App)' : 'OAuth';
+function authLabel(auth: AuthType, manualClient?: boolean, envConfigured?: boolean): string {
+  if (auth === 'oauth') return manualClient && !envConfigured ? 'OAuth (App)' : 'OAuth';
   if (auth === 'header') return 'API Key';
   return 'Open';
+}
+
+function envOAuthPrefix(slug: string): string {
+  return `MCPS_OAUTH_${slug.replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase()}`;
 }
 
 function scoreCurated(item: CuratedServer, q: string): number {
@@ -264,7 +268,9 @@ export function DirectoryView({
       setFormAuthScope(target.item.auth_scope);
       setFormHeaderName(target.item.header_name ?? 'Authorization');
       setFormHeaderPrefix(target.item.header_prefix ?? 'Bearer ');
-      setShowCustomOAuth(Boolean(target.item.oauth_manual_client));
+      setShowCustomOAuth(
+        Boolean(target.item.oauth_manual_client && !target.item.oauth_env_configured),
+      );
     } else {
       setFormAuthType('oauth');
       setFormAuthScope('personal');
@@ -276,7 +282,7 @@ export function DirectoryView({
 
   const quickAddCurated = async (item: CuratedServer) => {
     if (!isAdmin) return;
-    if (item.auth_type === 'header' || item.oauth_manual_client) {
+    if (item.auth_type === 'header' || (item.oauth_manual_client && !item.oauth_env_configured)) {
       openInspector({ kind: 'curated', item });
       return;
     }
@@ -322,7 +328,8 @@ export function DirectoryView({
       const existing = installedBySlug.get(slug.toLowerCase());
 
       const manualOAuthRequired =
-        inspector.kind === 'curated' && Boolean(inspector.item.oauth_manual_client);
+        inspector.kind === 'curated' &&
+        Boolean(inspector.item.oauth_manual_client && !inspector.item.oauth_env_configured);
       const oauthConfig =
         formAuthType === 'oauth' &&
         (formClientId.trim() || formClientSecret.trim() || formScopes.trim())
@@ -553,7 +560,7 @@ export function DirectoryView({
                           {item.name}
                         </span>
                         <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
-                          · {authLabel(item.auth_type, item.oauth_manual_client)}
+                          · {authLabel(item.auth_type, item.oauth_manual_client, item.oauth_env_configured)}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-[var(--fg-muted)]">
@@ -611,7 +618,8 @@ export function DirectoryView({
                     ) : isAdmin ? (
                       <Button
                         variant={
-                          item.auth_type === 'oauth' && !item.oauth_manual_client
+                          item.auth_type === 'oauth' &&
+                          (!item.oauth_manual_client || item.oauth_env_configured)
                             ? 'primary'
                             : 'outline'
                         }
@@ -973,14 +981,33 @@ export function DirectoryView({
                         </button>
                       ) : (
                         <div className="space-y-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
-                          <div className="text-xs font-medium text-[var(--fg)]">
-                            {inspector.kind === 'curated' && inspector.item.oauth_manual_client
-                              ? 'OAuth app credentials required'
-                              : 'Custom OAuth app credentials'}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs font-medium text-[var(--fg)]">
+                              {inspector.kind === 'curated' &&
+                              inspector.item.oauth_manual_client &&
+                              !inspector.item.oauth_env_configured
+                                ? 'OAuth app credentials required'
+                                : 'Custom OAuth app credentials'}
+                            </div>
+                            {inspector.kind === 'curated' && inspector.item.oauth_app_url && (
+                              <a
+                                href={inspector.item.oauth_app_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--fg)] hover:underline underline-offset-2 shrink-0"
+                              >
+                                Create OAuth app
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
                           </div>
                           <p className="text-[11px] text-[var(--fg-muted)]">
-                            This provider requires a pre-registered OAuth app. Add the callback URL
-                            below to your app settings, then paste your credentials.
+                            This provider requires a pre-registered OAuth app. Register the callback
+                            URL below, then paste your credentials (encrypted at rest) or inject{' '}
+                            <code className="font-mono text-[10px]">
+                              {envOAuthPrefix(formSlug.trim() || inspector.item.slug)}_CLIENT_ID
+                            </code>
+                            .
                           </p>
                           <SnippetBox
                             label="Redirect URI"
@@ -1098,6 +1125,7 @@ export function DirectoryView({
                       !(
                         inspector.kind === 'curated' &&
                         inspector.item.oauth_manual_client &&
+                        !inspector.item.oauth_env_configured &&
                         !formClientId.trim()
                       )
                         ? 'Add & Connect'

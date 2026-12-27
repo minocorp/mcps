@@ -138,6 +138,25 @@ impl Vault {
         let bytes = self.decrypt_bytes(envelope, aad)?;
         Ok(serde_json::from_slice(&bytes)?)
     }
+
+    pub fn encrypt_prefixed_string(&self, plaintext: &str, aad: &[u8]) -> Result<String> {
+        if plaintext.starts_with("enc:v1:") {
+            return Ok(plaintext.to_owned());
+        }
+        let encrypted = self.encrypt_bytes(plaintext.as_bytes(), aad)?;
+        Ok(format!("enc:v1:{}", URL_SAFE_NO_PAD.encode(encrypted)))
+    }
+
+    pub fn decrypt_prefixed_string(&self, raw: &str, aad: &[u8]) -> Result<String> {
+        let Some(encoded) = raw.strip_prefix("enc:v1:") else {
+            return Ok(raw.to_owned());
+        };
+        let envelope = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| CoreError::DecryptionFailed)?;
+        let plaintext = self.decrypt_bytes(&envelope, aad)?;
+        String::from_utf8(plaintext).map_err(|_| CoreError::DecryptionFailed)
+    }
 }
 
 pub fn credential_aad(server_id: Uuid, owner: CredOwner) -> Vec<u8> {
@@ -150,6 +169,10 @@ pub fn state_aad(server_id: Uuid, user_id: Uuid) -> Vec<u8> {
 
 pub fn skill_auth_aad(source_id: Uuid) -> Vec<u8> {
     format!("mcps:v1:skill:{source_id}").into_bytes()
+}
+
+pub fn oauth_client_secret_aad(server_id: Uuid) -> Vec<u8> {
+    format!("mcps:v1:oauth-client-secret:{server_id}").into_bytes()
 }
 
 pub fn sha256_hex(input: &[u8]) -> String {

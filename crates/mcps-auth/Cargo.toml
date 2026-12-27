@@ -17,6 +17,7 @@ jsonwebtoken.workspace = true
 mcps-core = { path = "../mcps-core" }
 mcps-store = { path = "../mcps-store" }
 reqwest.workspace = true
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

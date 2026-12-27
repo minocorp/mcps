@@ -7,7 +7,8 @@ use axum::{
 use mcps_auth::{
     downstream::{
         DcrRequest, TokenExchangeRequest, auth_server_metadata, exchange_token,
-        protected_resource_metadata, register_client, validate_redirect_uri,
+        protected_resource_metadata, register_client, resolve_downstream_client,
+        validate_redirect_uri_for_client,
     },
     local::verify_local_csrf,
     oidc::SESSION_COOKIE_NAME,
@@ -127,7 +128,7 @@ pub(crate) async fn mcp_authorize_get(
     if q.code_challenge_method.as_deref().unwrap_or("S256") != "S256" {
         return Err(ApiError::BadRequest("PKCE S256 is required".to_owned()));
     }
-    validate_redirect_uri(&q.redirect_uri)?;
+    validate_redirect_uri_for_client(&q.redirect_uri, &q.client_id)?;
 
     let user_opt = state.identity_provider.authenticate(&headers).await?;
     if user_opt.is_none() {
@@ -149,12 +150,7 @@ pub(crate) async fn mcp_authorize_get(
         return Err(ApiError::Unauthorized("sign in required".to_owned()));
     }
 
-    let client = state
-        .gateway
-        .store()
-        .get_oauth_client(&q.client_id)
-        .await?
-        .ok_or_else(|| ApiError::BadRequest("unknown client_id".to_owned()))?;
+    let client = resolve_downstream_client(state.gateway.store(), &q.client_id).await?;
     if !client.redirect_uris.iter().any(|u| u == &q.redirect_uri) {
         return Err(ApiError::BadRequest(
             "redirect_uri not registered".to_owned(),
@@ -185,7 +181,7 @@ pub(crate) async fn mcp_authorize_approve(
     AuthUser(user): AuthUser,
     Json(req): Json<ConsentApproveRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    validate_redirect_uri(&req.redirect_uri)?;
+    validate_redirect_uri_for_client(&req.redirect_uri, &req.client_id)?;
     let client = state
         .gateway
         .store()
@@ -289,6 +285,7 @@ pub(crate) async fn upstream_oauth_start(
 pub(crate) struct OAuthCallbackQuery {
     pub(crate) code: Option<String>,
     pub(crate) state: Option<String>,
+    pub(crate) iss: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) error_description: Option<String>,
 }
@@ -316,11 +313,10 @@ pub(crate) async fn upstream_oauth_callback(
     let (server, return_to) = match finish_upstream_oauth(
         state.gateway.store(),
         state.gateway.vault(),
-        state.gateway.http(),
         &code,
         &oauth_state,
+        q.iss.as_deref(),
         user.id,
-        state.gateway.public_url(),
     )
     .await
     {

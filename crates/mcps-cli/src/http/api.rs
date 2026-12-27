@@ -103,24 +103,27 @@ pub(crate) async fn create_server(
     let mut server = state
         .gateway
         .store()
-        .create_server(CreateServerInput {
-            slug: body.slug,
-            display_name,
-            description: body.description.unwrap_or_default(),
-            transport,
-            url: body.url,
-            command: body.command,
-            args: body.args.unwrap_or_default(),
-            cwd: body.cwd,
-            env_keys: body.env_keys.unwrap_or_default(),
-            auth_type,
-            auth_scope,
-            oauth_config: body.oauth_config.unwrap_or_default(),
-            access_mode: body.access_mode.unwrap_or(AccessMode::Everyone),
-            allowed_groups: body.allowed_groups.unwrap_or_default(),
-            enabled: true,
-            timeout_ms: body.timeout_ms.unwrap_or(30_000),
-        })
+        .create_server(
+            state.gateway.vault(),
+            CreateServerInput {
+                slug: body.slug,
+                display_name,
+                description: body.description.unwrap_or_default(),
+                transport,
+                url: body.url,
+                command: body.command,
+                args: body.args.unwrap_or_default(),
+                cwd: body.cwd,
+                env_keys: body.env_keys.unwrap_or_default(),
+                auth_type,
+                auth_scope,
+                oauth_config: body.oauth_config.unwrap_or_default(),
+                access_mode: body.access_mode.unwrap_or(AccessMode::Everyone),
+                allowed_groups: body.allowed_groups.unwrap_or_default(),
+                enabled: true,
+                timeout_ms: body.timeout_ms.unwrap_or(30_000),
+            },
+        )
         .await?;
 
     if server.auth_type == AuthType::None {
@@ -183,6 +186,7 @@ pub(crate) async fn update_server(
         .gateway
         .store()
         .update_server(
+            state.gateway.vault(),
             &slug,
             UpdateServerInput {
                 display_name: body.display_name,
