@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/select';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { BrandIcon } from '@/components/mcps/brand-icon';
+import { ConnectionStatusDot } from '@/components/mcps/status-dot';
 
 const INITIAL_VISIBLE = 40;
 
@@ -99,6 +100,7 @@ export function DirectoryView({
 
   const [inspector, setInspector] = useState<InspectorTarget | null>(null);
   const [formSlug, setFormSlug] = useState('');
+  const [formDisplayName, setFormDisplayName] = useState('');
   const [formAuthType, setFormAuthType] = useState<AuthType>('oauth');
   const [formAuthScope, setFormAuthScope] = useState<AuthScope>('personal');
   const [formAccessMode, setFormAccessMode] = useState<AccessMode>('everyone');
@@ -157,17 +159,34 @@ export function DirectoryView({
   }, [servers]);
 
   const installedByUrl = useMemo(() => {
-    const map = new Map<string, ServerView>();
+    const map = new Map<string, ServerView[]>();
     for (const v of servers) {
       if (v.server.url) {
-        map.set(normalizeUrl(v.server.url), v);
+        const key = normalizeUrl(v.server.url);
+        const list = map.get(key) ?? [];
+        list.push(v);
+        map.set(key, list);
       }
     }
     return map;
   }, [servers]);
 
-  const findInstalled = (slug: string, url: string): ServerView | undefined => {
-    return installedByUrl.get(normalizeUrl(url)) ?? installedBySlug.get(slug.toLowerCase());
+  const findInstalledAll = (slug: string, url: string): ServerView[] => {
+    const byUrl = installedByUrl.get(normalizeUrl(url)) ?? [];
+    if (byUrl.length > 0) return byUrl;
+    const bySlug = installedBySlug.get(slug.toLowerCase());
+    return bySlug ? [bySlug] : [];
+  };
+
+  const nextAvailableSlug = (baseSlug: string): { slug: string; index: number } => {
+    if (!installedBySlug.has(baseSlug.toLowerCase())) {
+      return { slug: baseSlug, index: 1 };
+    }
+    let idx = 2;
+    while (installedBySlug.has(`${baseSlug}-${idx}`.toLowerCase())) {
+      idx += 1;
+    }
+    return { slug: `${baseSlug}-${idx}`, index: idx };
   };
 
   const curated = directoryQuery.data?.servers ?? [];
@@ -228,14 +247,15 @@ export function DirectoryView({
     setFormAccessMode('everyone');
     setFormGroups('');
     setFormSecretValue('');
+    const next = nextAvailableSlug(target.item.slug);
+    setFormSlug(next.slug);
+    setFormDisplayName(next.index > 1 ? `${target.item.name} (${next.index})` : target.item.name);
     if (target.kind === 'curated') {
-      setFormSlug(target.item.slug);
       setFormAuthType(target.item.auth_type);
       setFormAuthScope(target.item.auth_scope);
       setFormHeaderName(target.item.header_name ?? 'Authorization');
       setFormHeaderPrefix(target.item.header_prefix ?? 'Bearer ');
     } else {
-      setFormSlug(target.item.slug);
       setFormAuthType('oauth');
       setFormAuthScope('personal');
       setFormHeaderName('Authorization');
@@ -285,10 +305,10 @@ export function DirectoryView({
     mutationFn: async () => {
       if (!inspector) return { redirectUrl: null as string | null, name: '' };
       const slug = formSlug.trim();
-      const name = inspector.item.name;
+      const name = formDisplayName.trim() || inspector.item.name;
       const url = inspector.item.url;
       const description = inspector.item.description;
-      const existing = findInstalled(slug, url);
+      const existing = installedBySlug.get(slug.toLowerCase());
 
       if (!existing) {
         await apiFetch('/api/v1/servers', {
@@ -453,7 +473,10 @@ export function DirectoryView({
         <div className="space-y-2.5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--border)]">
             {visibleCurated.map((item) => {
-              const installed = findInstalled(item.slug, item.url);
+              const installedList = findInstalledAll(item.slug, item.url);
+              const needsAction = installedList.find(
+                (v) => v.status === 'needs_login' || v.status === 'error',
+              );
               const isBusy = busySlug === item.slug;
               return (
                 <div
@@ -485,23 +508,25 @@ export function DirectoryView({
                   </div>
 
                   <div
-                    className="shrink-0"
+                    className="flex items-center gap-1 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {installed ? (
-                      installed.status === 'needs_login' || installed.status === 'error' ? (
-                        installed.server.auth_type === 'oauth' ? (
+                    {installedList.length > 0 ? (
+                      <>
+                        {needsAction && needsAction.server.auth_type === 'oauth' ? (
                           <Button variant="primary" size="sm" className="min-h-9 sm:min-h-7" asChild>
-                            <a href={`/auth/upstream/${installed.server.slug}/start?return_to=/servers`}>
+                            <a
+                              href={`/auth/upstream/${needsAction.server.slug}/start?return_to=/servers`}
+                            >
                               Connect
                             </a>
                           </Button>
-                        ) : installed.server.auth_type === 'header' ? (
+                        ) : needsAction && needsAction.server.auth_type === 'header' ? (
                           <Button
                             variant="outline"
                             size="sm"
                             className="min-h-9 sm:min-h-7"
-                            onClick={() => onOpenSecret(installed)}
+                            onClick={() => onOpenSecret(needsAction)}
                           >
                             <KeyRound className="h-3 w-3" />
                             Set key
@@ -514,20 +539,22 @@ export function DirectoryView({
                             onClick={onGoConnected}
                           >
                             <Check className="h-3.5 w-3.5" />
-                            Added
+                            {installedList.length > 1 ? `${installedList.length} added` : 'Added'}
                           </Button>
-                        )
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-9 sm:min-h-7 text-[var(--status-ok)]"
-                          onClick={onGoConnected}
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          Added
-                        </Button>
-                      )
+                        )}
+                        {isAdmin && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 sm:h-7 sm:w-7 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                            onClick={() => openInspector({ kind: 'curated', item })}
+                            aria-label={`Add another ${item.name} account`}
+                            title="Add another account"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </>
                     ) : isAdmin ? (
                       <Button
                         variant={item.auth_type === 'oauth' ? 'primary' : 'outline'}
@@ -598,7 +625,7 @@ export function DirectoryView({
           {registryResults.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--border)]">
               {registryResults.map((item) => {
-                const installed = findInstalled(item.slug, item.url);
+                const installedList = findInstalledAll(item.slug, item.url);
                 return (
                   <div
                     key={`${item.registry_name}-${item.url}`}
@@ -620,17 +647,34 @@ export function DirectoryView({
                       </div>
                     </div>
 
-                    <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
-                      {installed ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-9 sm:min-h-7 text-[var(--status-ok)]"
-                          onClick={onGoConnected}
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          Added
-                        </Button>
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {installedList.length > 0 ? (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-9 sm:min-h-7 text-[var(--status-ok)]"
+                            onClick={onGoConnected}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {installedList.length > 1 ? `${installedList.length} added` : 'Added'}
+                          </Button>
+                          {isAdmin && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 sm:h-7 sm:w-7 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                              onClick={() => openInspector({ kind: 'registry', item })}
+                              aria-label={`Add another ${item.name} account`}
+                              title="Add another account"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </>
                       ) : isAdmin ? (
                         <Button
                           variant="outline"
@@ -710,12 +754,97 @@ export function DirectoryView({
                 {inspector.item.url}
               </div>
 
+              {(() => {
+                const existingAccounts = findInstalledAll(inspector.item.slug, inspector.item.url);
+                if (existingAccounts.length === 0) return null;
+                return (
+                  <div className="space-y-1.5 border-t border-[var(--border)] pt-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                      Connected instances ({existingAccounts.length})
+                    </div>
+                    <div className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg)] divide-y divide-[var(--border)]">
+                      {existingAccounts.map((view) => (
+                        <div
+                          key={view.server.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium text-[var(--fg)]">
+                                {view.server.display_name}
+                              </span>
+                              <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                                {view.server.slug}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <ConnectionStatusDot status={view.status} />
+                              <span className="text-[11px] text-[var(--fg-muted)]">
+                                {view.server.auth_scope}
+                              </span>
+                            </div>
+                          </div>
+                          {view.server.auth_type === 'oauth' &&
+                            (view.status === 'needs_login' || view.status === 'error') && (
+                              <Button variant="primary" size="sm" asChild>
+                                <a
+                                  href={`/auth/upstream/${view.server.slug}/start?return_to=/servers`}
+                                >
+                                  Connect
+                                </a>
+                              </Button>
+                            )}
+                          {view.server.auth_type === 'header' &&
+                            (view.status === 'needs_login' || view.status === 'error') && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setInspector(null);
+                                  onOpenSecret(view);
+                                }}
+                              >
+                                Set key
+                              </Button>
+                            )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {isAdmin ? (
                 <div className="space-y-3 border-t border-[var(--border)] pt-4">
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-[var(--fg-muted)]">Server slug</span>
-                    <Input value={formSlug} onChange={(e) => setFormSlug(e.target.value)} />
-                  </label>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                    {findInstalledAll(inspector.item.slug, inspector.item.url).length > 0
+                      ? 'Add another account'
+                      : 'Configure & add'}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block space-y-1 text-xs">
+                      <span className="text-[var(--fg-muted)]">Display name</span>
+                      <Input
+                        value={formDisplayName}
+                        onChange={(e) => setFormDisplayName(e.target.value)}
+                        placeholder={`${inspector.item.name} (Work)`}
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="text-[var(--fg-muted)]">Server slug</span>
+                      <Input
+                        value={formSlug}
+                        onChange={(e) => setFormSlug(e.target.value)}
+                        placeholder={`${inspector.item.slug}-work`}
+                      />
+                    </label>
+                  </div>
+                  {installedBySlug.has(formSlug.trim().toLowerCase()) && (
+                    <p className="text-[11px] text-[var(--status-warn)]">
+                      Slug already exists — pick a distinct slug (e.g. {inspector.item.slug}-work)
+                      for a separate account.
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-1 text-xs">
@@ -818,7 +947,11 @@ export function DirectoryView({
                     </Button>
                     <Button
                       variant="primary"
-                      disabled={!formSlug.trim() || submitInspector.isPending}
+                      disabled={
+                        !formSlug.trim() ||
+                        installedBySlug.has(formSlug.trim().toLowerCase()) ||
+                        submitInspector.isPending
+                      }
                       onClick={() => submitInspector.mutate()}
                     >
                       {submitInspector.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
