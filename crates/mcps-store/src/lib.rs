@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod credentials;
 pub mod keys;
 pub mod oauth;
+pub mod providers;
 pub mod rules;
 pub mod servers;
 pub mod skills;

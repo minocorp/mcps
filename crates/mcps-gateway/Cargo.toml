@@ -13,6 +13,7 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 mcps-auth = { path = "../mcps-auth" }
+mcps-builtin = { path = "../mcps-builtin" }
 mcps-core = { path = "../mcps-core" }
 mcps-store = { path = "../mcps-store" }
 reqwest.workspace = true

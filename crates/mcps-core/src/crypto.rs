@@ -175,6 +175,18 @@ pub fn oauth_client_secret_aad(server_id: Uuid) -> Vec<u8> {
     format!("mcps:v1:oauth-client-secret:{server_id}").into_bytes()
 }
 
+pub fn oauth_provider_secret_aad(provider_slug: &str) -> Vec<u8> {
+    format!("mcps:v1:oauth-provider-secret:{provider_slug}").into_bytes()
+}
+
+pub fn provider_credential_aad(provider_slug: &str, owner: CredOwner) -> Vec<u8> {
+    format!(
+        "mcps:v1:provider-cred:{provider_slug}:{}",
+        owner.aad_label()
+    )
+    .into_bytes()
+}
+
 pub fn sha256_hex(input: &[u8]) -> String {
     let digest = Sha256::digest(input);
     hex::encode(digest)

@@ -153,7 +153,6 @@ impl Gateway {
                 (ConnectionStatus::Connected, None, None)
             } else {
                 match self.store.get_credential_meta(server.id, owner).await? {
-                    None => (ConnectionStatus::NeedsLogin, None, None),
                     Some(meta) => {
                         let st = if meta.last_error.is_some() {
                             ConnectionStatus::Error
@@ -165,6 +164,30 @@ impl Gateway {
                             ConnectionStatus::Connected
                         };
                         (st, meta.expires_at, meta.last_error)
+                    }
+                    None => {
+                        if server.auth_type == AuthType::Oauth
+                            && let Some(prov) = server.oauth_provider.as_deref()
+                            && let Some(pmeta) =
+                                self.store.get_provider_credential_meta(prov, owner).await?
+                            && mcps_auth::upstream::provider_token_covers_server(
+                                &server,
+                                pmeta.scopes.as_deref(),
+                            )
+                        {
+                            let st = if pmeta.last_error.is_some() {
+                                ConnectionStatus::Error
+                            } else if pmeta.expires_at.is_some_and(|e| {
+                                e <= chrono::Utc::now() + chrono::Duration::minutes(10)
+                            }) {
+                                ConnectionStatus::Expiring
+                            } else {
+                                ConnectionStatus::Connected
+                            };
+                            (st, pmeta.expires_at, pmeta.last_error)
+                        } else {
+                            (ConnectionStatus::NeedsLogin, None, None)
+                        }
                     }
                 }
             };

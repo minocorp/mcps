@@ -3,6 +3,7 @@ pub mod downstream;
 pub mod local;
 pub mod oidc;
 pub mod provider;
+pub mod providers;
 pub mod upstream;
 
 use thiserror::Error;

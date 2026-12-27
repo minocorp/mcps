@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Plus, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Check, ExternalLink, Plus, Settings2, ShieldAlert, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   type AgentSessionSummary,
@@ -8,6 +8,7 @@ import {
   type Approval,
   type ApproverRole,
   type MeResponse,
+  type OAuthProviderView,
   type Role,
   type Rule,
   type RuleAction,
@@ -32,12 +33,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SnippetBox } from '@/components/mcps/snippet-box';
 import { ApprovalStatusDot } from '@/components/mcps/status-dot';
 
-type TeamSubTab = 'connect' | 'approvals' | 'rules' | 'users' | 'webhook';
+type TeamSubTab = 'connect' | 'approvals' | 'rules' | 'users' | 'providers' | 'webhook';
 
 function parseTeamTab(search: string, isAdmin: boolean): TeamSubTab {
   const raw = new URLSearchParams(search).get('tab');
   if (raw === 'approvals' || raw === 'rules') return raw;
-  if (isAdmin && (raw === 'users' || raw === 'webhook')) return raw;
+  if (isAdmin && (raw === 'users' || raw === 'providers' || raw === 'webhook')) return raw;
   return 'connect';
 }
 
@@ -75,6 +76,10 @@ export function TeamPage({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [webhookInitialized, setWebhookInitialized] = useState(false);
+
+  const [providerTarget, setProviderTarget] = useState<OAuthProviderView | null>(null);
+  const [provClientId, setProvClientId] = useState('');
+  const [provClientSecret, setProvClientSecret] = useState('');
 
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
@@ -115,6 +120,28 @@ export function TeamPage({
     enabled: isAdmin,
     queryFn: () => apiFetch<{ url: string; has_secret: boolean }>('/api/v1/webhook'),
   });
+
+  const providersQuery = useQuery({
+    queryKey: ['oauth-providers'],
+    enabled: isAdmin,
+    queryFn: () => apiFetch<{ providers: OAuthProviderView[] }>('/api/v1/oauth-providers'),
+  });
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const params = new URLSearchParams(search);
+    const slugParam = params.get('configure_provider');
+    if (!slugParam || !providersQuery.data?.providers) return;
+    const match = providersQuery.data.providers.find((p) => p.slug === slugParam);
+    if (match) {
+      setProviderTarget(match);
+      setProvClientId(match.source === 'database' ? (match.client_id ?? '') : '');
+      setProvClientSecret('');
+    }
+    params.delete('configure_provider');
+    const qs = params.toString();
+    onNavigate(`/team${qs ? `?${qs}` : ''}`, true);
+  }, [isAdmin, search, providersQuery.data?.providers, onNavigate]);
 
   useEffect(() => {
     if (webhookQuery.data && !webhookInitialized) {
@@ -268,6 +295,39 @@ export function TeamPage({
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const saveProviderMutation = useMutation({
+    mutationFn: () => {
+      if (!providerTarget) return Promise.resolve();
+      return apiFetch(`/api/v1/oauth-providers/${encodeURIComponent(providerTarget.slug)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          client_id: provClientId.trim() || null,
+          client_secret: provClientSecret.trim() ? provClientSecret.trim() : undefined,
+        }),
+      });
+    },
+    onSuccess: () => {
+      toast.success('OAuth provider saved');
+      setProviderTarget(null);
+      setProvClientSecret('');
+      void qc.invalidateQueries({ queryKey: ['oauth-providers'] });
+      void qc.invalidateQueries({ queryKey: ['directory'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const clearProviderMutation = useMutation({
+    mutationFn: (slug: string) =>
+      apiFetch(`/api/v1/oauth-providers/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast.success('Database OAuth provider cleared');
+      setConfirmAction(null);
+      void qc.invalidateQueries({ queryKey: ['oauth-providers'] });
+      void qc.invalidateQueries({ queryKey: ['directory'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
   const approvals = approvalsQuery.data?.approvals ?? [];
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
   const rules = rulesQuery.data?.rules ?? [];
@@ -275,6 +335,8 @@ export function TeamPage({
   const agents = keysQuery.data?.agents ?? [];
   const users = usersQuery.data?.users ?? [];
   const servers = serversQuery.data?.servers ?? [];
+  const providers = providersQuery.data?.providers ?? [];
+  const configuredProvidersCount = providers.filter((p) => p.configured).length;
 
   const selectTab = (next: TeamSubTab) => {
     onNavigate(next === 'connect' ? '/team' : `/team?tab=${next}`);
@@ -297,6 +359,9 @@ export function TeamPage({
           <TabsTrigger value="approvals">Approvals ({pendingCount})</TabsTrigger>
           <TabsTrigger value="rules">Rules ({rules.length})</TabsTrigger>
           {isAdmin && <TabsTrigger value="users">Users ({users.length})</TabsTrigger>}
+          {isAdmin && (
+            <TabsTrigger value="providers">OAuth Apps ({configuredProvidersCount})</TabsTrigger>
+          )}
           {isAdmin && <TabsTrigger value="webhook">Webhook</TabsTrigger>}
         </TabsList>
 
@@ -686,6 +751,103 @@ export function TeamPage({
         )}
 
         {isAdmin && (
+          <TabsContent value="providers" className="pt-5 space-y-4">
+            <div className="space-y-3">
+              <div className="text-xs text-[var(--fg-muted)]">
+                Configure one shared OAuth app per vendor (such as Google or Microsoft) to power all
+                matching servers without repeating client credentials. Environment variables (
+                <code className="font-mono text-[11px]">MCPS_OAUTH_*_CLIENT_ID</code>) work
+                automatically alongside database entries.
+              </div>
+              <SnippetBox
+                label="Authorized Redirect URI (register this in your OAuth app)"
+                value={`${me.public_url.replace(/\/$/, '')}/auth/upstream/callback`}
+                compact
+              />
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+              {providersQuery.isLoading && (
+                <div className="p-4">
+                  <div className="h-11 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                </div>
+              )}
+              {providers.map((prov) => (
+                <div
+                  key={prov.slug}
+                  className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-[var(--surface-hover)]/50"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium text-[var(--fg)]">
+                        {prov.display_name}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                        {prov.slug}
+                      </span>
+                      {prov.configured ? (
+                        <Badge variant="ok">
+                          {prov.source === 'env' ? 'Configured (Env)' : 'Configured (DB)'}
+                        </Badge>
+                      ) : (
+                        <Badge variant="neutral">Not configured</Badge>
+                      )}
+                    </div>
+                    {prov.notes && <p className="text-xs text-[var(--fg-muted)]">{prov.notes}</p>}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-[var(--fg-subtle)]">
+                      <span>{prov.env_prefix}_CLIENT_ID</span>
+                      {prov.client_id && (
+                        <span className="truncate max-w-[260px]">client: {prov.client_id}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {prov.setup_url && (
+                      <Button variant="ghost" size="sm" asChild>
+                        <a href={prov.setup_url} target="_blank" rel="noreferrer">
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Console
+                        </a>
+                      </Button>
+                    )}
+                    <Button
+                      variant={prov.configured ? 'outline' : 'primary'}
+                      size="sm"
+                      onClick={() => {
+                        setProviderTarget(prov);
+                        setProvClientId(prov.source === 'database' ? (prov.client_id ?? '') : '');
+                        setProvClientSecret('');
+                      }}
+                    >
+                      <Settings2 className="h-3.5 w-3.5" />
+                      {prov.configured ? 'Edit' : 'Configure'}
+                    </Button>
+                    {prov.source === 'database' && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() =>
+                          setConfirmAction({
+                            title: `Clear ${prov.display_name} credentials?`,
+                            description:
+                              'Removes the database-stored OAuth app credentials. Env vars, if present, will still apply.',
+                            confirmLabel: 'Clear',
+                            run: () => clearProviderMutation.mutate(prov.slug),
+                          })
+                        }
+                        aria-label={`Clear ${prov.display_name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </TabsContent>
+        )}
+
+        {isAdmin && (
           <TabsContent value="webhook" className="pt-5">
             <form
               className="max-w-lg space-y-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5"
@@ -881,6 +1043,86 @@ export function TeamPage({
         </DialogContent>
       </Dialog>
 
+      <Dialog open={providerTarget !== null} onOpenChange={(o) => !o && setProviderTarget(null)}>
+        {providerTarget && (
+          <DialogContent
+            title={`Configure ${providerTarget.display_name}`}
+            description="Stored encrypted with ChaCha20-Poly1305 and shared by all servers linked to this provider."
+          >
+            <form
+              className="space-y-3.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (provClientId.trim() && !saveProviderMutation.isPending) {
+                  saveProviderMutation.mutate();
+                }
+              }}
+            >
+              <SnippetBox
+                label="Authorized Redirect URI"
+                value={`${me.public_url.replace(/\/$/, '')}/auth/upstream/callback`}
+                compact
+              />
+              {providerTarget.slug === 'google' && (
+                <SnippetBox
+                  label="Enable Google Workspace MCP APIs (optional gcloud helper)"
+                  value="gcloud services enable gmailmcp.googleapis.com calendarmcp.googleapis.com drivemcp.googleapis.com docsmcp.googleapis.com sheetsmcp.googleapis.com slidesmcp.googleapis.com chatmcp.googleapis.com tasksmcp.googleapis.com people.googleapis.com"
+                  compact
+                />
+              )}
+              <label className="block space-y-1 text-xs">
+                <span className="text-[var(--fg-muted)]">Client ID</span>
+                <Input
+                  value={provClientId}
+                  onChange={(e) => setProvClientId(e.target.value)}
+                  placeholder={`${providerTarget.slug} OAuth client_id`}
+                  className="font-mono text-xs"
+                />
+              </label>
+              <label className="block space-y-1 text-xs">
+                <span className="text-[var(--fg-muted)]">
+                  Client secret {providerTarget.has_secret ? '(leave blank to keep existing)' : ''}
+                </span>
+                <Input
+                  type="password"
+                  value={provClientSecret}
+                  onChange={(e) => setProvClientSecret(e.target.value)}
+                  placeholder="OAuth client_secret"
+                  className="font-mono text-xs"
+                />
+              </label>
+              <div className="flex items-center justify-between gap-2 pt-2">
+                {providerTarget.setup_url ? (
+                  <a
+                    href={providerTarget.setup_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] underline underline-offset-2"
+                  >
+                    Open developer console
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span />
+                )}
+                <div className="flex gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setProviderTarget(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={!provClientId.trim() || saveProviderMutation.isPending}
+                  >
+                    Save provider
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
+
       <ConfirmDialog
         open={confirmAction !== null}
         onOpenChange={(o) => !o && setConfirmAction(null)}
@@ -890,7 +1132,8 @@ export function TeamPage({
         pending={
           deleteRuleMutation.isPending ||
           revokeKeyMutation.isPending ||
-          revokeAgentMutation.isPending
+          revokeAgentMutation.isPending ||
+          clearProviderMutation.isPending
         }
         onConfirm={() => confirmAction?.run()}
       />
