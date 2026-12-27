@@ -24,6 +24,10 @@ const CACHE_MAX_ENTRIES: usize = 128;
 const MAX_REGISTRY_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "json dto matching directory schema"
+)]
 pub(crate) struct CuratedServer {
     pub(crate) slug: String,
     pub(crate) name: String,
@@ -48,6 +52,10 @@ pub(crate) struct CuratedServer {
     pub(crate) featured: bool,
     #[serde(default)]
     pub(crate) oauth_manual_client: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) oauth_app_url: Option<String>,
+    #[serde(default)]
+    pub(crate) oauth_env_configured: bool,
     #[serde(default)]
     pub(crate) tags: Vec<String>,
 }
@@ -145,8 +153,16 @@ impl DirectoryState {
 }
 
 pub(crate) async fn get_directory(AuthUser(_user): AuthUser) -> impl IntoResponse {
+    let servers: Vec<CuratedServer> = CURATED_SERVERS
+        .iter()
+        .cloned()
+        .map(|mut item| {
+            item.oauth_env_configured = mcps_auth::upstream::is_env_oauth_configured(&item.slug);
+            item
+        })
+        .collect();
     Json(json!({
-        "servers": CURATED_SERVERS.as_slice(),
+        "servers": servers,
         "categories": CATEGORIES,
     }))
 }

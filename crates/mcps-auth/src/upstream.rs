@@ -1,47 +1,45 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use mcps_core::{
-    crypto::{Vault, random_urlsafe, sha256_base64url},
+    crypto::{Vault, oauth_client_secret_aad},
     types::{CredOwner, CredentialPayload, Server},
 };
 use mcps_store::Store;
+use rmcp::transport::auth::{
+    AuthError as RmcpAuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest,
+    AuthorizationSession, CredentialStore, OAuthClientConfig, OAuthTokenResponse, StateStore,
+    StoredAuthorizationState, StoredCredentials,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::{AuthError, Result};
 
-#[derive(Debug, Deserialize)]
-struct ProtectedResourceDoc {
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedUpstreamFlow {
+    stored_state: StoredAuthorizationState,
+    metadata: AuthorizationMetadata,
+    client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_secret: Option<String>,
+    redirect_uri: String,
     #[serde(default)]
-    authorization_servers: Vec<String>,
-    #[serde(default)]
-    scopes_supported: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AuthServerDoc {
-    #[serde(rename = "authorization_endpoint")]
-    authorization: String,
-    #[serde(rename = "token_endpoint")]
-    token: String,
-    #[serde(default, rename = "registration_endpoint")]
-    registration: Option<String>,
-    #[serde(default)]
-    client_id_metadata_document_supported: bool,
-    #[serde(default)]
-    token_endpoint_auth_methods_supported: Vec<String>,
-    #[serde(default)]
-    grant_types_supported: Vec<String>,
+    scopes: Vec<String>,
+    base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_endpoint_auth_method: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct UpstreamDcrRequest {
+struct ConfidentialDcrRequest {
     client_name: String,
     client_uri: String,
     redirect_uris: Vec<String>,
@@ -51,7 +49,7 @@ struct UpstreamDcrRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct UpstreamDcrResponse {
+struct ConfidentialDcrResponse {
     client_id: String,
     #[serde(default)]
     client_secret: Option<String>,
@@ -60,7 +58,7 @@ struct UpstreamDcrResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct UpstreamTokenResponse {
+struct TokenFields {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
@@ -76,22 +74,143 @@ fn default_bearer() -> String {
     "Bearer".to_owned()
 }
 
-#[derive(Debug, Clone)]
-pub struct DiscoveredOAuth {
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    pub registration_endpoint: Option<String>,
-    pub client_id_metadata_document_supported: bool,
-    pub token_endpoint_auth_methods_supported: Vec<String>,
-    pub grant_types_supported: Vec<String>,
-    pub default_scopes: Vec<String>,
+#[derive(Clone, Default)]
+struct CaptureStateStore {
+    state: Arc<Mutex<Option<StoredAuthorizationState>>>,
+}
+
+impl CaptureStateStore {
+    fn with_state(initial: StoredAuthorizationState) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Some(initial))),
+        }
+    }
+
+    async fn take(&self) -> Option<StoredAuthorizationState> {
+        self.state.lock().await.take()
+    }
+}
+
+#[async_trait]
+impl StateStore for CaptureStateStore {
+    async fn save(
+        &self,
+        _csrf_token: &str,
+        state: StoredAuthorizationState,
+    ) -> std::result::Result<(), RmcpAuthError> {
+        *self.state.lock().await = Some(state);
+        Ok(())
+    }
+
+    async fn load(
+        &self,
+        csrf_token: &str,
+    ) -> std::result::Result<Option<StoredAuthorizationState>, RmcpAuthError> {
+        let guard = self.state.lock().await;
+        Ok(guard
+            .as_ref()
+            .filter(|s| s.csrf_token == csrf_token)
+            .cloned())
+    }
+
+    async fn delete(&self, csrf_token: &str) -> std::result::Result<(), RmcpAuthError> {
+        let mut guard = self.state.lock().await;
+        if guard.as_ref().is_some_and(|s| s.csrf_token == csrf_token) {
+            *guard = None;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct MemoryCredentialStore {
+    creds: Arc<Mutex<Option<StoredCredentials>>>,
+}
+
+impl MemoryCredentialStore {
+    fn with_credentials(initial: StoredCredentials) -> Self {
+        Self {
+            creds: Arc::new(Mutex::new(Some(initial))),
+        }
+    }
+}
+
+#[async_trait]
+impl CredentialStore for MemoryCredentialStore {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, RmcpAuthError> {
+        Ok(self.creds.lock().await.clone())
+    }
+
+    async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), RmcpAuthError> {
+        *self.creds.lock().await = Some(credentials);
+        Ok(())
+    }
+
+    async fn clear(&self) -> std::result::Result<(), RmcpAuthError> {
+        *self.creds.lock().await = None;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
-struct ResolvedClient {
-    client_id: String,
-    client_secret: Option<String>,
-    token_endpoint_auth_method: String,
+pub struct EnvOAuthClient {
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub scopes: Vec<String>,
+}
+
+pub fn env_oauth_client(slug: &str) -> Option<EnvOAuthClient> {
+    let prefix = env_oauth_prefix(slug);
+    let client_id = std::env::var(format!("{prefix}_CLIENT_ID"))
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())?;
+    let client_secret = std::env::var(format!("{prefix}_CLIENT_SECRET"))
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let scopes = std::env::var(format!("{prefix}_SCOPES"))
+        .ok()
+        .map_or_default(|raw| {
+            raw.split(|c: char| c.is_whitespace() || c == ',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+    Some(EnvOAuthClient {
+        client_id,
+        client_secret,
+        scopes,
+    })
+}
+
+pub fn is_env_oauth_configured(slug: &str) -> bool {
+    env_oauth_client(slug).is_some()
+}
+
+pub fn env_oauth_prefix(slug: &str) -> String {
+    let normalized: String = slug
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("MCPS_OAUTH_{normalized}")
+}
+
+pub fn encrypt_oauth_secret(vault: &Vault, server_id: Uuid, secret: &str) -> Result<String> {
+    let aad = oauth_client_secret_aad(server_id);
+    Ok(vault.encrypt_prefixed_string(secret, &aad)?)
+}
+
+pub fn decrypt_oauth_secret(vault: &Vault, server_id: Uuid, stored: &str) -> Result<String> {
+    let aad = oauth_client_secret_aad(server_id);
+    Ok(vault.decrypt_prefixed_string(stored, &aad)?)
 }
 
 type RefreshLockMap = HashMap<(Uuid, CredOwner), Arc<Mutex<()>>>;
@@ -118,7 +237,7 @@ impl RefreshCoordinator {
         &self,
         store: &Store,
         vault: &Vault,
-        http: &reqwest::Client,
+        _http: &reqwest::Client,
         server: &Server,
         owner: CredOwner,
         force_refresh: bool,
@@ -151,7 +270,7 @@ impl RefreshCoordinator {
             return Ok(None);
         };
         let CredentialPayload::OAuth21 {
-            access_token: _,
+            access_token,
             refresh_token,
             token_type,
             expires_at,
@@ -160,6 +279,7 @@ impl RefreshCoordinator {
             client_secret,
             scopes,
             token_endpoint_auth_method,
+            issuer,
         } = latest.clone()
         else {
             return Ok(Some(latest));
@@ -175,51 +295,99 @@ impl RefreshCoordinator {
             return Ok(Some(latest));
         };
 
-        let auth_method = token_endpoint_auth_method
+        let base_url = server
+            .oauth_config
+            .resource_url
             .as_deref()
-            .unwrap_or("client_secret_post");
-        let resp = send_token_request(
-            http,
-            &token_endpoint,
-            auth_method,
-            &client_id,
-            client_secret.as_deref(),
-            vec![
-                ("grant_type", "refresh_token".to_owned()),
-                ("refresh_token", rt.clone()),
-            ],
-        )
-        .await?;
+            .or(server.url.as_deref())
+            .unwrap_or(&token_endpoint);
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            let err_msg = format!("refresh failed ({status}): {body}");
-            store
-                .set_credential_error(server.id, owner, Some(&err_msg))
-                .await
-                .ok();
-            return Err(AuthError::UpstreamOAuth(err_msg));
+        let mut manager = AuthorizationManager::new(base_url)
+            .await
+            .map_err(|e| map_rmcp_auth_err(&e))?;
+        manager.set_allow_missing_issuer(true);
+        manager.set_allow_missing_response_issuer(true);
+
+        let mut metadata = AuthorizationMetadata::default();
+        metadata.authorization_endpoint.clone_from(&token_endpoint);
+        metadata.token_endpoint.clone_from(&token_endpoint);
+        metadata.issuer.clone_from(&issuer);
+        if let Some(method) = token_endpoint_auth_method.as_deref() {
+            metadata.additional_fields.insert(
+                "token_endpoint_auth_methods_supported".to_owned(),
+                json!([method]),
+            );
         }
+        manager.set_metadata(metadata);
 
-        let refreshed: UpstreamTokenResponse = resp.json().await?;
-        let new_expires = refreshed
+        let mut client_cfg = OAuthClientConfig::new(client_id.clone(), base_url);
+        if let Some(secret) = &client_secret {
+            client_cfg = client_cfg.with_client_secret(secret.clone());
+        }
+        manager
+            .configure_client(client_cfg)
+            .map_err(|e| map_rmcp_auth_err(&e))?;
+
+        let mut seed_json = json!({
+            "access_token": access_token,
+            "token_type": if token_type.is_empty() { "Bearer" } else { token_type.as_str() },
+            "refresh_token": rt,
+        });
+        if let Some(scope_str) = &scopes
+            && !scope_str.is_empty()
+            && let Some(obj) = seed_json.as_object_mut()
+        {
+            obj.insert("scope".to_owned(), Value::String(scope_str.clone()));
+        }
+        let seed_token: OAuthTokenResponse = serde_json::from_value(seed_json)?;
+        let granted_scopes: Vec<String> = scopes
+            .as_deref()
+            .map_or_default(|s| s.split_whitespace().map(ToOwned::to_owned).collect());
+        let recorded_server = issuer.clone().unwrap_or_else(|| token_endpoint.clone());
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let stored_creds = StoredCredentials::new(
+            client_id.clone(),
+            Some(seed_token),
+            granted_scopes,
+            Some(now_secs),
+        )
+        .with_issuer(Some(recorded_server));
+        manager.set_credential_store(MemoryCredentialStore::with_credentials(stored_creds));
+
+        let refreshed_resp = match manager.refresh_token().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let err_msg = format!("refresh failed: {err}");
+                store
+                    .set_credential_error(server.id, owner, Some(&err_msg))
+                    .await
+                    .ok();
+                return Err(AuthError::UpstreamOAuth(err_msg));
+            }
+        };
+
+        let fields: TokenFields = serde_json::from_value(serde_json::to_value(&refreshed_resp)?)?;
+        let new_expires = fields
             .expires_in
             .map(|secs| Utc::now() + Duration::seconds(secs));
         let updated = CredentialPayload::OAuth21 {
-            access_token: refreshed.access_token,
-            refresh_token: refreshed.refresh_token.or(Some(rt)),
-            token_type: if refreshed.token_type.is_empty() {
+            access_token: fields.access_token,
+            refresh_token: fields.refresh_token.or(Some(rt)),
+            token_type: if fields.token_type.is_empty() {
                 token_type
             } else {
-                refreshed.token_type
+                fields.token_type
             },
             expires_at: new_expires,
             token_endpoint,
             client_id,
             client_secret,
-            scopes: refreshed.scope.or(scopes),
+            scopes: fields.scope.or(scopes),
             token_endpoint_auth_method,
+            issuer,
         };
         store
             .upsert_credential(vault, server.id, owner, &updated)
@@ -228,7 +396,7 @@ impl RefreshCoordinator {
     }
 }
 
-pub fn client_metadata_document(public_url: &str) -> serde_json::Value {
+pub fn client_metadata_document(public_url: &str) -> Value {
     let base = public_url.trim_end_matches('/');
     json!({
         "client_id": format!("{base}/.well-known/oauth-client.json"),
@@ -239,104 +407,6 @@ pub fn client_metadata_document(public_url: &str) -> serde_json::Value {
         "response_types": ["code"],
         "token_endpoint_auth_method": "none"
     })
-}
-
-pub async fn discover_upstream_oauth(
-    http: &reqwest::Client,
-    mcp_url: &str,
-) -> Result<DiscoveredOAuth> {
-    let parsed = url::Url::parse(mcp_url)?;
-    let origin = parsed.origin().ascii_serialization();
-
-    let mut resource_meta_urls: Vec<String> = Vec::new();
-    let init_payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {
-                "name": "MCPs",
-                "version": env!("CARGO_PKG_VERSION")
-            }
-        }
-    });
-
-    if let Ok(resp) = http
-        .post(mcp_url)
-        .header(http::header::ACCEPT, "application/json, text/event-stream")
-        .json(&init_payload)
-        .send()
-        .await
-        && let Some(meta_url) = extract_resource_metadata_url(&parsed, resp.headers())
-    {
-        resource_meta_urls.push(meta_url);
-    }
-
-    if resource_meta_urls.is_empty()
-        && let Ok(resp) = http.get(mcp_url).send().await
-        && let Some(meta_url) = extract_resource_metadata_url(&parsed, resp.headers())
-    {
-        resource_meta_urls.push(meta_url);
-    }
-
-    let path = parsed.path().trim_end_matches('/');
-    if !path.is_empty() && path != "/" {
-        resource_meta_urls.push(format!(
-            "{origin}/.well-known/oauth-protected-resource{path}"
-        ));
-    }
-    resource_meta_urls.push(format!("{origin}/.well-known/oauth-protected-resource"));
-
-    let mut auth_server_base: Option<String> = None;
-    let mut default_scopes: Vec<String> = Vec::new();
-
-    for candidate in dedup_urls(resource_meta_urls) {
-        if let Ok(resp) = http
-            .get(&candidate)
-            .header(http::header::ACCEPT, "application/json")
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(doc) = resp.json::<ProtectedResourceDoc>().await
-            && let Some(first) = doc.authorization_servers.into_iter().next()
-        {
-            auth_server_base = Some(first);
-            default_scopes = doc.scopes_supported;
-            break;
-        }
-    }
-
-    let as_base = auth_server_base.unwrap_or(origin);
-    let as_candidates = build_auth_server_candidates(&as_base);
-
-    for candidate in as_candidates {
-        if let Ok(resp) = http
-            .get(&candidate)
-            .header(http::header::ACCEPT, "application/json")
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(doc) = resp.json::<AuthServerDoc>().await
-            && !doc.authorization.is_empty()
-            && !doc.token.is_empty()
-        {
-            return Ok(DiscoveredOAuth {
-                authorization_endpoint: doc.authorization,
-                token_endpoint: doc.token,
-                registration_endpoint: doc.registration,
-                client_id_metadata_document_supported: doc.client_id_metadata_document_supported,
-                token_endpoint_auth_methods_supported: doc.token_endpoint_auth_methods_supported,
-                grant_types_supported: doc.grant_types_supported,
-                default_scopes,
-            });
-        }
-    }
-
-    Err(AuthError::UpstreamOAuth(format!(
-        "failed to discover oauth metadata for {mcp_url}"
-    )))
 }
 
 pub async fn start_upstream_oauth(
@@ -352,62 +422,212 @@ pub async fn start_upstream_oauth(
         .url
         .as_deref()
         .ok_or_else(|| AuthError::BadRequest("server missing url".to_owned()))?;
-    let discovered = discover_upstream_oauth(http, mcp_url).await?;
-    let redirect_uri = format!(
-        "{}/auth/upstream/callback",
-        public_url.trim_end_matches('/')
-    );
+    let base_url = server
+        .oauth_config
+        .resource_url
+        .as_deref()
+        .unwrap_or(mcp_url);
 
-    let resolved =
-        resolve_or_register_client(store, http, server, &discovered, public_url, &redirect_uri)
-            .await?;
+    let challenge = probe_post_challenge(http, mcp_url).await;
 
-    store
-        .set_setting(
-            &format!("oauth_meta:{}", server.id),
-            &json!({
-                "token_endpoint": discovered.token_endpoint,
-                "client_id": resolved.client_id,
-                "client_secret": resolved.client_secret,
-                "token_endpoint_auth_method": resolved.token_endpoint_auth_method,
-            }),
-        )
+    let mut manager = AuthorizationManager::new(base_url)
         .await
-        .ok();
+        .map_err(|e| map_rmcp_auth_err(&e))?;
+    manager.set_allow_missing_response_issuer(true);
 
-    let verifier = random_urlsafe(32)?;
-    let challenge = sha256_base64url(verifier.as_bytes());
-    let state = store
-        .create_upstream_oauth_state(vault, server.id, user_id, &verifier, return_to)
+    let resolution = manager
+        .resolve_metadata_from_challenge(challenge.as_deref())
+        .await
+        .map_err(|e| map_rmcp_auth_err(&e))?;
+    if !resolution.source.is_discovered() {
+        return Err(AuthError::UpstreamOAuth(format!(
+            "failed to discover oauth metadata for {mcp_url}"
+        )));
+    }
+    let metadata = resolution.metadata;
+    manager.set_metadata(metadata.clone());
+
+    let state_store = CaptureStateStore::default();
+    manager.set_state_store(state_store.clone());
+
+    let base_public = public_url.trim_end_matches('/');
+    let redirect_uri = format!("{base_public}/auth/upstream/callback");
+    let cimd_url = base_public
+        .starts_with("https://")
+        .then(|| format!("{base_public}/.well-known/oauth-client.json"));
+    let supports_cimd = metadata
+        .additional_fields
+        .get("client_id_metadata_document_supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && cimd_url.is_some();
+
+    let mut request = AuthorizationRequest::new(&redirect_uri)
+        .with_initial_scope_selection()
+        .with_client_name(format!("MCPs ({})", server.slug));
+
+    if base_public.starts_with("https://") {
+        request = request.with_application_type("web");
+    }
+
+    let env_client = env_oauth_client(&server.slug);
+    let configured_scopes = if !server.oauth_config.scopes.is_empty() {
+        server.oauth_config.scopes.clone()
+    } else if let Some(env) = &env_client {
+        env.scopes.clone()
+    } else {
+        Vec::new()
+    };
+    if !configured_scopes.is_empty() {
+        request = request.with_scopes(configured_scopes.clone());
+    }
+
+    let mut resolved_client_secret: Option<String> = None;
+    let mut resolved_auth_method: Option<String> = None;
+    let mut should_cache_public_dcr = false;
+
+    if let Some(cid) = server
+        .oauth_config
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        request = request.with_preregistered_client(cid);
+        if let Some(raw_secret) = server
+            .oauth_config
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let secret = decrypt_oauth_secret(vault, server.id, raw_secret)?;
+            request = request.with_client_secret(secret.clone());
+            resolved_client_secret = Some(secret);
+        }
+    } else if let Some(env) = env_client {
+        request = request.with_preregistered_client(env.client_id);
+        if let Some(secret) = env.client_secret {
+            request = request.with_client_secret(secret.clone());
+            resolved_client_secret = Some(secret);
+        }
+    } else if supports_cimd && let Some(url) = cimd_url {
+        request = request.with_client_metadata_url(url);
+        resolved_auth_method = Some("none".to_owned());
+    } else if let Some((cid, secret, auth_method)) =
+        load_cached_dcr(store, vault, server.id, &redirect_uri).await?
+    {
+        request = request.with_preregistered_client(cid);
+        if let Some(s) = secret {
+            request = request.with_client_secret(s.clone());
+            resolved_client_secret = Some(s);
+        }
+        resolved_auth_method = auth_method;
+    } else if let Some(reg_url) = metadata.registration_endpoint.as_deref() {
+        if let Some(conf_method) = confidential_dcr_method(&metadata) {
+            let registered = register_confidential_client(
+                http,
+                reg_url,
+                &server.slug,
+                base_public,
+                &redirect_uri,
+                conf_method,
+                &metadata,
+            )
+            .await?;
+            save_cached_dcr(
+                store,
+                vault,
+                server.id,
+                &redirect_uri,
+                &registered.client_id,
+                registered.client_secret.as_deref(),
+                Some(&registered.token_endpoint_auth_method),
+            )
+            .await;
+            request = request.with_preregistered_client(registered.client_id);
+            if let Some(secret) = registered.client_secret {
+                request = request.with_client_secret(secret.clone());
+                resolved_client_secret = Some(secret);
+            }
+            resolved_auth_method = Some(registered.token_endpoint_auth_method);
+        } else {
+            should_cache_public_dcr = true;
+            resolved_auth_method = Some("none".to_owned());
+        }
+    } else {
+        return Err(AuthError::ManualClientRequired);
+    }
+
+    let session = AuthorizationSession::new(manager, request)
+        .await
+        .map_err(|(_, err)| map_session_err(&err))?;
+
+    let (client_id, _) = session
+        .get_credentials()
+        .await
+        .map_err(|e| map_rmcp_auth_err(&e))?;
+
+    if should_cache_public_dcr {
+        save_cached_dcr(
+            store,
+            vault,
+            server.id,
+            &redirect_uri,
+            &client_id,
+            None,
+            Some("none"),
+        )
+        .await;
+    }
+
+    let stored_state = state_store
+        .take()
+        .await
+        .ok_or_else(|| AuthError::UpstreamOAuth("missing generated oauth state".to_owned()))?;
+    let csrf_token = stored_state.csrf_token.clone();
+
+    let effective_auth_method = resolved_auth_method.or_else(|| {
+        Some(infer_auth_method(&metadata, resolved_client_secret.is_some()).to_owned())
+    });
+
+    let flow = SavedUpstreamFlow {
+        stored_state,
+        metadata,
+        client_id,
+        client_secret: resolved_client_secret,
+        redirect_uri,
+        scopes: configured_scopes,
+        base_url: base_url.to_owned(),
+        token_endpoint_auth_method: effective_auth_method,
+    };
+    let flow_json = serde_json::to_string(&flow)?;
+    store
+        .store_upstream_oauth_state(
+            vault,
+            &csrf_token,
+            server.id,
+            user_id,
+            &flow_json,
+            return_to,
+        )
         .await?;
 
-    let scopes = if server.oauth_config.scopes.is_empty() {
-        discovered.default_scopes.join(" ")
-    } else {
-        server.oauth_config.scopes.join(" ")
-    };
-
-    let mut auth_url = url::Url::parse(&discovered.authorization_endpoint)?;
-    {
+    let mut auth_url = url::Url::parse(session.get_authorization_url())?;
+    if server.oauth_config.omit_resource_param {
+        let kept: Vec<(String, String)> = auth_url
+            .query_pairs()
+            .filter(|(k, _)| k != "resource")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        auth_url.set_query(None);
         let mut pairs = auth_url.query_pairs_mut();
-        pairs
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &resolved.client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
-        if !scopes.is_empty() {
-            pairs.append_pair("scope", &scopes);
+        for (k, v) in kept {
+            pairs.append_pair(&k, &v);
         }
-        if !server.oauth_config.omit_resource_param {
-            let resource = server
-                .oauth_config
-                .resource_url
-                .as_deref()
-                .unwrap_or(mcp_url);
-            pairs.append_pair("resource", resource);
-        }
+    }
+    if !server.oauth_config.extra_auth_params.is_empty() {
+        let mut pairs = auth_url.query_pairs_mut();
         for (k, v) in &server.oauth_config.extra_auth_params {
             pairs.append_pair(k, v);
         }
@@ -419,11 +639,10 @@ pub async fn start_upstream_oauth(
 pub async fn finish_upstream_oauth(
     store: &Store,
     vault: &Vault,
-    http: &reqwest::Client,
     code: &str,
     state: &str,
+    iss: Option<&str>,
     user_id: Uuid,
-    public_url: &str,
 ) -> Result<(Server, String)> {
     let oauth_state = store
         .consume_upstream_oauth_state(vault, state, user_id)
@@ -435,84 +654,48 @@ pub async fn finish_upstream_oauth(
         .await?
         .ok_or_else(|| AuthError::BadRequest("server not found".to_owned()))?;
 
-    let meta = store
-        .get_setting(&format!("oauth_meta:{}", server.id))
-        .await?
-        .ok_or_else(|| AuthError::UpstreamOAuth("missing oauth client metadata".to_owned()))?;
+    let flow: SavedUpstreamFlow = serde_json::from_str(&oauth_state.code_verifier)
+        .map_err(|_| AuthError::UpstreamOAuth("invalid stored oauth flow state".to_owned()))?;
 
-    let token_endpoint = meta
-        .get("token_endpoint")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AuthError::UpstreamOAuth("missing token_endpoint".to_owned()))?
-        .to_owned();
-    let client_id = meta
-        .get("client_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AuthError::UpstreamOAuth("missing client_id".to_owned()))?
-        .to_owned();
-    let client_secret = meta
-        .get("client_secret")
-        .and_then(|v| v.as_str())
-        .map(ToOwned::to_owned);
-    let token_endpoint_auth_method = meta
-        .get("token_endpoint_auth_method")
-        .and_then(|v| v.as_str())
-        .unwrap_or("client_secret_post")
-        .to_owned();
+    let mut manager = AuthorizationManager::new(&flow.base_url)
+        .await
+        .map_err(|e| map_rmcp_auth_err(&e))?;
+    manager.set_allow_missing_issuer(true);
+    manager.set_allow_missing_response_issuer(true);
+    manager.set_metadata(flow.metadata.clone());
+    manager.set_state_store(CaptureStateStore::with_state(flow.stored_state));
+    manager.set_credential_store(MemoryCredentialStore::default());
 
-    let redirect_uri = format!(
-        "{}/auth/upstream/callback",
-        public_url.trim_end_matches('/')
-    );
-    let mut params: Vec<(&str, String)> = vec![
-        ("grant_type", "authorization_code".to_owned()),
-        ("code", code.to_owned()),
-        ("redirect_uri", redirect_uri),
-        ("code_verifier", oauth_state.code_verifier),
-    ];
-    if !server.oauth_config.omit_resource_param
-        && let Some(resource) = server
-            .oauth_config
-            .resource_url
-            .as_deref()
-            .or(server.url.as_deref())
-    {
-        params.push(("resource", resource.to_owned()));
+    let mut client_cfg = OAuthClientConfig::new(flow.client_id.clone(), flow.redirect_uri.clone())
+        .with_scopes(flow.scopes);
+    if let Some(secret) = &flow.client_secret {
+        client_cfg = client_cfg.with_client_secret(secret.clone());
     }
+    manager
+        .configure_client(client_cfg)
+        .map_err(|e| map_rmcp_auth_err(&e))?;
 
-    let resp = send_token_request(
-        http,
-        &token_endpoint,
-        &token_endpoint_auth_method,
-        &client_id,
-        client_secret.as_deref(),
-        params,
-    )
-    .await?;
+    let token_resp = manager
+        .exchange_code_for_token_with_issuer(code, state, iss)
+        .await
+        .map_err(|e| map_rmcp_auth_err(&e))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AuthError::UpstreamOAuth(format!(
-            "token exchange failed ({status}): {body}"
-        )));
-    }
-
-    let token_resp: UpstreamTokenResponse = resp.json().await?;
-    let expires_at = token_resp
+    let fields: TokenFields = serde_json::from_value(serde_json::to_value(&token_resp)?)?;
+    let expires_at = fields
         .expires_in
         .map(|secs| Utc::now() + Duration::seconds(secs));
 
     let payload = CredentialPayload::OAuth21 {
-        access_token: token_resp.access_token,
-        refresh_token: token_resp.refresh_token,
-        token_type: token_resp.token_type,
+        access_token: fields.access_token,
+        refresh_token: fields.refresh_token,
+        token_type: fields.token_type,
         expires_at,
-        token_endpoint,
-        client_id,
-        client_secret,
-        scopes: token_resp.scope,
-        token_endpoint_auth_method: Some(token_endpoint_auth_method),
+        token_endpoint: flow.metadata.token_endpoint,
+        client_id: flow.client_id,
+        client_secret: flow.client_secret,
+        scopes: fields.scope,
+        token_endpoint_auth_method: flow.token_endpoint_auth_method,
+        issuer: flow.metadata.issuer,
     };
 
     let owner = CredOwner::for_server(&server, user_id);
@@ -523,261 +706,209 @@ pub async fn finish_upstream_oauth(
     Ok((server, oauth_state.return_to))
 }
 
-async fn send_token_request(
-    http: &reqwest::Client,
-    token_endpoint: &str,
-    auth_method: &str,
-    client_id: &str,
-    client_secret: Option<&str>,
-    mut params: Vec<(&str, String)>,
-) -> Result<reqwest::Response> {
-    let use_basic = auth_method == "client_secret_basic" && client_secret.is_some();
-    if !use_basic {
-        params.push(("client_id", client_id.to_owned()));
-        if let Some(secret) = client_secret {
-            params.push(("client_secret", secret.to_owned()));
+async fn probe_post_challenge(http: &reqwest::Client, mcp_url: &str) -> Option<String> {
+    let init_payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "MCPs",
+                "version": env!("CARGO_PKG_VERSION")
+            }
         }
+    });
+    let resp = http
+        .post(mcp_url)
+        .header(http::header::ACCEPT, "application/json, text/event-stream")
+        .json(&init_payload)
+        .send()
+        .await
+        .ok()?;
+    if resp.status() != http::StatusCode::UNAUTHORIZED {
+        return None;
     }
-
-    let mut req = http
-        .post(token_endpoint)
-        .header(http::header::ACCEPT, "application/json");
-    if use_basic {
-        req = req.basic_auth(client_id, client_secret);
-    }
-
-    Ok(req.form(&params).send().await?)
+    resp.headers()
+        .get(http::header::WWW_AUTHENTICATE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned)
 }
 
-async fn resolve_or_register_client(
-    store: &Store,
-    http: &reqwest::Client,
-    server: &Server,
-    discovered: &DiscoveredOAuth,
-    public_url: &str,
-    redirect_uri: &str,
-) -> Result<ResolvedClient> {
-    if let Some(cid) = &server.oauth_config.client_id
-        && !cid.trim().is_empty()
+fn confidential_dcr_method(metadata: &AuthorizationMetadata) -> Option<&'static str> {
+    let methods = metadata
+        .additional_fields
+        .get("token_endpoint_auth_methods_supported")
+        .and_then(Value::as_array)?;
+    if methods.is_empty() || methods.iter().any(|m| m.as_str() == Some("none")) {
+        return None;
+    }
+    if methods
+        .iter()
+        .any(|m| m.as_str() == Some("client_secret_post"))
     {
-        let secret = server
-            .oauth_config
-            .client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let auth_method = choose_manual_auth_method(
-            &discovered.token_endpoint_auth_methods_supported,
-            secret.is_some(),
-        );
-        return Ok(ResolvedClient {
-            client_id: cid.trim().to_owned(),
-            client_secret: secret,
-            token_endpoint_auth_method: auth_method.to_owned(),
-        });
+        return Some("client_secret_post");
     }
-
-    if let Some(cached) = store
-        .get_setting(&format!("oauth_dcr:{}:{redirect_uri}", server.id))
-        .await?
-        && let Some(cid) = cached.get("client_id").and_then(|v| v.as_str())
+    if methods
+        .iter()
+        .any(|m| m.as_str() == Some("client_secret_basic"))
     {
-        let secret = cached
-            .get("client_secret")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned);
-        let auth_method = cached
-            .get("token_endpoint_auth_method")
-            .and_then(|v| v.as_str())
-            .map_or_else(
-                || {
-                    choose_manual_auth_method(
-                        &discovered.token_endpoint_auth_methods_supported,
-                        secret.is_some(),
-                    )
-                    .to_owned()
-                },
-                ToOwned::to_owned,
-            );
-        return Ok(ResolvedClient {
-            client_id: cid.to_owned(),
-            client_secret: secret,
-            token_endpoint_auth_method: auth_method,
-        });
+        return Some("client_secret_basic");
     }
-
-    let cimd_client_id =
-        if discovered.client_id_metadata_document_supported && public_url.starts_with("https://") {
-            Some(format!(
-                "{}/.well-known/oauth-client.json",
-                public_url.trim_end_matches('/')
-            ))
-        } else {
-            None
-        };
-
-    if let Some(reg_url) = discovered.registration_endpoint.as_deref() {
-        let auth_method = choose_dcr_auth_method(&discovered.token_endpoint_auth_methods_supported);
-        let grant_types = choose_grant_types(&discovered.grant_types_supported);
-        let req = UpstreamDcrRequest {
-            client_name: format!("MCPs ({})", server.slug),
-            client_uri: public_url.trim_end_matches('/').to_owned(),
-            redirect_uris: vec![redirect_uri.to_owned()],
-            grant_types,
-            response_types: vec!["code".to_owned()],
-            token_endpoint_auth_method: auth_method.to_owned(),
-        };
-
-        let resp = http
-            .post(reg_url)
-            .header(http::header::ACCEPT, "application/json")
-            .json(&req)
-            .send()
-            .await?;
-
-        if resp.status().is_success() {
-            let dcr: UpstreamDcrResponse = resp.json().await?;
-            let resolved_method = dcr
-                .token_endpoint_auth_method
-                .unwrap_or_else(|| auth_method.to_owned());
-            store
-                .set_setting(
-                    &format!("oauth_dcr:{}:{redirect_uri}", server.id),
-                    &json!({
-                        "client_id": dcr.client_id,
-                        "client_secret": dcr.client_secret,
-                        "token_endpoint_auth_method": resolved_method,
-                    }),
-                )
-                .await
-                .ok();
-            return Ok(ResolvedClient {
-                client_id: dcr.client_id,
-                client_secret: dcr.client_secret,
-                token_endpoint_auth_method: resolved_method,
-            });
-        }
-
-        if let Some(cimd_id) = cimd_client_id {
-            return Ok(ResolvedClient {
-                client_id: cimd_id,
-                client_secret: None,
-                token_endpoint_auth_method: "none".to_owned(),
-            });
-        }
-
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AuthError::UpstreamOAuth(format!(
-            "dynamic client registration failed ({status}): {body}"
-        )));
-    }
-
-    if let Some(cimd_id) = cimd_client_id {
-        return Ok(ResolvedClient {
-            client_id: cimd_id,
-            client_secret: None,
-            token_endpoint_auth_method: "none".to_owned(),
-        });
-    }
-
-    Err(AuthError::ManualClientRequired)
+    None
 }
 
-fn choose_dcr_auth_method(supported: &[String]) -> &'static str {
-    if supported.is_empty() || supported.iter().any(|m| m == "none") {
-        return "none";
-    }
-    if supported.iter().any(|m| m == "client_secret_post") {
-        return "client_secret_post";
-    }
-    if supported.iter().any(|m| m == "client_secret_basic") {
-        return "client_secret_basic";
-    }
-    "none"
-}
-
-fn choose_manual_auth_method(supported: &[String], has_secret: bool) -> &'static str {
+fn infer_auth_method(metadata: &AuthorizationMetadata, has_secret: bool) -> &'static str {
     if !has_secret {
         return "none";
     }
-    if supported.is_empty() || supported.iter().any(|m| m == "client_secret_post") {
-        return "client_secret_post";
-    }
-    if supported.iter().any(|m| m == "client_secret_basic") {
-        return "client_secret_basic";
-    }
-    "client_secret_post"
-}
-
-fn choose_grant_types(supported: &[String]) -> Vec<String> {
-    let mut grants = vec!["authorization_code".to_owned()];
-    if supported.is_empty() || supported.iter().any(|g| g == "refresh_token") {
-        grants.push("refresh_token".to_owned());
-    }
-    grants
-}
-
-fn build_auth_server_candidates(as_base: &str) -> Vec<String> {
-    let trimmed = as_base.trim_end_matches('/');
-    let mut candidates = Vec::new();
-    if let Ok(parsed) = url::Url::parse(trimmed) {
-        let origin = parsed.origin().ascii_serialization();
-        let path = parsed.path().trim_end_matches('/');
-        if !path.is_empty() && path != "/" {
-            candidates.push(format!(
-                "{origin}/.well-known/oauth-authorization-server{path}"
-            ));
-            candidates.push(format!("{origin}/.well-known/openid-configuration{path}"));
-            candidates.push(format!("{trimmed}/.well-known/openid-configuration"));
-            candidates.push(format!("{trimmed}/.well-known/oauth-authorization-server"));
-        }
-        candidates.push(format!("{origin}/.well-known/oauth-authorization-server"));
-        candidates.push(format!("{origin}/.well-known/openid-configuration"));
+    let uses_post = metadata
+        .additional_fields
+        .get("token_endpoint_auth_methods_supported")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            let has_basic = arr
+                .iter()
+                .any(|m| m.as_str() == Some("client_secret_basic"));
+            let has_post = arr.iter().any(|m| m.as_str() == Some("client_secret_post"));
+            has_post && !has_basic
+        });
+    if uses_post {
+        "client_secret_post"
     } else {
-        candidates.push(format!("{trimmed}/.well-known/oauth-authorization-server"));
-        candidates.push(format!("{trimmed}/.well-known/openid-configuration"));
-    }
-    dedup_urls(candidates)
-}
-
-fn dedup_urls(urls: Vec<String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(urls.len());
-    for u in urls {
-        if seen.insert(u.clone()) {
-            out.push(u);
-        }
-    }
-    out
-}
-
-fn extract_resource_metadata_url(base: &url::Url, headers: &http::HeaderMap) -> Option<String> {
-    let www = headers
-        .get(http::header::WWW_AUTHENTICATE)
-        .and_then(|v| v.to_str().ok())?;
-    let raw = extract_bearer_param(www, "resource_metadata")?;
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        Some(raw)
-    } else {
-        base.join(&raw).ok().map(|u| u.to_string())
+        "client_secret_basic"
     }
 }
 
-fn extract_bearer_param(header: &str, param: &str) -> Option<String> {
-    let quoted = format!("{param}=\"");
-    if let Some(pos) = header.find(&quoted) {
-        let rest = header.get(pos + quoted.len()..)?;
-        let end = rest.find('"')?;
-        return rest.get(..end).map(ToOwned::to_owned);
+struct RegisteredConfidentialClient {
+    client_id: String,
+    client_secret: Option<String>,
+    token_endpoint_auth_method: String,
+}
+
+async fn register_confidential_client(
+    http: &reqwest::Client,
+    reg_url: &str,
+    slug: &str,
+    base_public: &str,
+    redirect_uri: &str,
+    auth_method: &str,
+    metadata: &AuthorizationMetadata,
+) -> Result<RegisteredConfidentialClient> {
+    let mut grant_types = vec!["authorization_code".to_owned()];
+    let supports_refresh = metadata
+        .additional_fields
+        .get("grant_types_supported")
+        .and_then(Value::as_array)
+        .is_none_or(|arr| {
+            arr.is_empty() || arr.iter().any(|g| g.as_str() == Some("refresh_token"))
+        });
+    if supports_refresh {
+        grant_types.push("refresh_token".to_owned());
     }
-    let bare = format!("{param}=");
-    let pos = header.find(&bare)?;
-    let rest = header.get(pos + bare.len()..)?;
-    let end = rest.find([',', ' ', ';']).unwrap_or(rest.len());
-    let val = rest.get(..end)?.trim().trim_matches('"');
-    (!val.is_empty()).then(|| val.to_owned())
+
+    let body = ConfidentialDcrRequest {
+        client_name: format!("MCPs ({slug})"),
+        client_uri: base_public.to_owned(),
+        redirect_uris: vec![redirect_uri.to_owned()],
+        grant_types,
+        response_types: vec!["code".to_owned()],
+        token_endpoint_auth_method: auth_method.to_owned(),
+    };
+    let resp = http
+        .post(reg_url)
+        .header(http::header::ACCEPT, "application/json")
+        .json(&body)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AuthError::UpstreamOAuth(format!(
+            "dynamic client registration failed ({status}): {text}"
+        )));
+    }
+    let dcr: ConfidentialDcrResponse = resp.json().await?;
+    Ok(RegisteredConfidentialClient {
+        client_id: dcr.client_id,
+        client_secret: dcr.client_secret.filter(|s| !s.is_empty()),
+        token_endpoint_auth_method: dcr
+            .token_endpoint_auth_method
+            .unwrap_or_else(|| auth_method.to_owned()),
+    })
+}
+
+async fn load_cached_dcr(
+    store: &Store,
+    vault: &Vault,
+    server_id: Uuid,
+    redirect_uri: &str,
+) -> Result<Option<(String, Option<String>, Option<String>)>> {
+    let Some(cached) = store
+        .get_setting(&format!("oauth_dcr:{server_id}:{redirect_uri}"))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(cid) = cached
+        .get("client_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let secret = match cached
+        .get("client_secret")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(stored) => Some(decrypt_oauth_secret(vault, server_id, stored)?),
+        None => None,
+    };
+    let auth_method = cached
+        .get("token_endpoint_auth_method")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    Ok(Some((cid.to_owned(), secret, auth_method)))
+}
+
+async fn save_cached_dcr(
+    store: &Store,
+    vault: &Vault,
+    server_id: Uuid,
+    redirect_uri: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    auth_method: Option<&str>,
+) {
+    let encrypted_secret = client_secret
+        .filter(|s| !s.is_empty())
+        .and_then(|s| encrypt_oauth_secret(vault, server_id, s).ok());
+    store
+        .set_setting(
+            &format!("oauth_dcr:{server_id}:{redirect_uri}"),
+            &json!({
+                "client_id": client_id,
+                "client_secret": encrypted_secret,
+                "token_endpoint_auth_method": auth_method,
+            }),
+        )
+        .await
+        .ok();
+}
+
+fn map_rmcp_auth_err(err: &RmcpAuthError) -> AuthError {
+    AuthError::UpstreamOAuth(err.to_string())
+}
+
+fn map_session_err(err: &RmcpAuthError) -> AuthError {
+    if let RmcpAuthError::RegistrationFailed(msg) = err
+        && msg.to_ascii_lowercase().contains("not supported")
+    {
+        return AuthError::ManualClientRequired;
+    }
+    AuthError::UpstreamOAuth(err.to_string())
 }
 
 #[cfg(test)]
@@ -785,62 +916,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_resource_metadata_header() {
-        let header = r#"Bearer realm="mcp", resource_metadata="https://mcp.linear.app/.well-known/oauth-protected-resource""#;
+    fn builds_client_metadata_document_for_cimd() {
+        let doc = client_metadata_document("https://mcps.minocorp.io/");
         assert_eq!(
-            extract_bearer_param(header, "resource_metadata").as_deref(),
-            Some("https://mcp.linear.app/.well-known/oauth-protected-resource")
+            doc.get("client_id").and_then(Value::as_str),
+            Some("https://mcps.minocorp.io/.well-known/oauth-client.json")
         );
-
-        let unquoted = "Bearer resource_metadata=https://example.com/.well-known/oauth-protected-resource, error=invalid_token";
         assert_eq!(
-            extract_bearer_param(unquoted, "resource_metadata").as_deref(),
-            Some("https://example.com/.well-known/oauth-protected-resource")
+            doc.get("redirect_uris")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str),
+            Some("https://mcps.minocorp.io/auth/upstream/callback")
+        );
+        assert_eq!(
+            doc.get("token_endpoint_auth_method")
+                .and_then(Value::as_str),
+            Some("none")
         );
     }
 
     #[test]
-    fn builds_rfc8414_candidates_with_path() {
-        let c = build_auth_server_candidates("https://access.stripe.com/mcp");
+    fn derives_env_oauth_prefix() {
+        assert_eq!(env_oauth_prefix("slack"), "MCPS_OAUTH_SLACK");
         assert_eq!(
-            c.first().map(String::as_str),
-            Some("https://access.stripe.com/.well-known/oauth-authorization-server/mcp")
-        );
-        assert!(
-            c.iter()
-                .any(|u| u == "https://access.stripe.com/mcp/.well-known/openid-configuration")
-        );
-        assert!(
-            c.iter()
-                .any(|u| u == "https://access.stripe.com/.well-known/oauth-authorization-server")
+            env_oauth_prefix("google-workspace"),
+            "MCPS_OAUTH_GOOGLE_WORKSPACE"
         );
     }
 
     #[test]
-    fn negotiates_dcr_auth_method_and_grant_types() {
-        assert_eq!(choose_dcr_auth_method(&[]), "none");
+    fn encrypts_and_decrypts_oauth_client_secret() {
+        let vault = Vault::from_bytes([9u8; 32]);
+        let sid = Uuid::new_v4();
+        let enc = encrypt_oauth_secret(&vault, sid, "super-secret").unwrap();
+        assert!(enc.starts_with("enc:v1:"));
+        assert_ne!(enc, "super-secret");
         assert_eq!(
-            choose_dcr_auth_method(&[
-                "client_secret_basic".to_owned(),
-                "client_secret_post".to_owned()
-            ]),
-            "client_secret_post"
+            decrypt_oauth_secret(&vault, sid, &enc).unwrap(),
+            "super-secret"
         );
         assert_eq!(
-            choose_dcr_auth_method(&["client_secret_basic".to_owned()]),
-            "client_secret_basic"
+            decrypt_oauth_secret(&vault, sid, "legacy-plaintext").unwrap(),
+            "legacy-plaintext"
         );
-        assert_eq!(
-            choose_manual_auth_method(&["client_secret_basic".to_owned()], true),
-            "client_secret_basic"
+        assert!(decrypt_oauth_secret(&vault, Uuid::new_v4(), &enc).is_err());
+    }
+
+    #[test]
+    fn detects_confidential_dcr_requirement() {
+        let mut meta = AuthorizationMetadata::default();
+        assert_eq!(confidential_dcr_method(&meta), None);
+
+        meta.additional_fields.insert(
+            "token_endpoint_auth_methods_supported".to_owned(),
+            json!(["client_secret_post", "client_secret_basic"]),
         );
-        assert_eq!(
-            choose_grant_types(&["authorization_code".to_owned()]),
-            vec!["authorization_code".to_owned()]
+        assert_eq!(confidential_dcr_method(&meta), Some("client_secret_post"));
+
+        meta.additional_fields.insert(
+            "token_endpoint_auth_methods_supported".to_owned(),
+            json!(["none", "client_secret_post"]),
         );
-        assert_eq!(
-            choose_grant_types(&[]),
-            vec!["authorization_code".to_owned(), "refresh_token".to_owned()]
-        );
+        assert_eq!(confidential_dcr_method(&meta), None);
     }
 }

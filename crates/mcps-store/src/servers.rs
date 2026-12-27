@@ -1,6 +1,9 @@
 use chrono::{DateTime, Utc};
-use mcps_core::types::{
-    AccessMode, AuthScope, AuthType, OAuthServerConfig, Server, TransportKind, validate_slug,
+use mcps_core::{
+    crypto::{Vault, oauth_client_secret_aad},
+    types::{
+        AccessMode, AuthScope, AuthType, OAuthServerConfig, Server, TransportKind, validate_slug,
+    },
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -46,9 +49,14 @@ pub struct UpdateServerInput {
 }
 
 impl Store {
-    pub async fn create_server(&self, input: CreateServerInput) -> Result<Server> {
+    pub async fn create_server(
+        &self,
+        vault: &Vault,
+        mut input: CreateServerInput,
+    ) -> Result<Server> {
         validate_slug(&input.slug)?;
         let id = Uuid::now_v7();
+        encrypt_oauth_config_secret(vault, id, &mut input.oauth_config)?;
         let oauth_json = serde_json::to_value(&input.oauth_config)?;
         sqlx::query(
             "INSERT INTO servers (
@@ -122,7 +130,12 @@ impl Store {
         rows.iter().map(row_to_server).collect()
     }
 
-    pub async fn update_server(&self, slug: &str, input: UpdateServerInput) -> Result<Server> {
+    pub async fn update_server(
+        &self,
+        vault: &Vault,
+        slug: &str,
+        input: UpdateServerInput,
+    ) -> Result<Server> {
         let current = self
             .get_server_by_slug(slug)
             .await?
@@ -137,7 +150,8 @@ impl Store {
         let env_keys = input.env_keys.unwrap_or(current.env_keys);
         let auth_type = input.auth_type.unwrap_or(current.auth_type);
         let auth_scope = input.auth_scope.unwrap_or(current.auth_scope);
-        let oauth_config = input.oauth_config.unwrap_or(current.oauth_config);
+        let mut oauth_config = input.oauth_config.unwrap_or(current.oauth_config);
+        encrypt_oauth_config_secret(vault, current.id, &mut oauth_config)?;
         let access_mode = input.access_mode.unwrap_or(current.access_mode);
         let allowed_groups = input.allowed_groups.unwrap_or(current.allowed_groups);
         let enabled = input.enabled.unwrap_or(current.enabled);
@@ -220,6 +234,22 @@ impl Store {
         .await?;
         Ok(row.unwrap_or(true))
     }
+}
+
+fn encrypt_oauth_config_secret(
+    vault: &Vault,
+    server_id: Uuid,
+    cfg: &mut OAuthServerConfig,
+) -> Result<()> {
+    if let Some(secret) = cfg.client_secret.as_deref().map(str::trim) {
+        if secret.is_empty() {
+            cfg.client_secret = None;
+        } else {
+            let aad = oauth_client_secret_aad(server_id);
+            cfg.client_secret = Some(vault.encrypt_prefixed_string(secret, &aad)?);
+        }
+    }
+    Ok(())
 }
 
 fn row_to_server(row: &sqlx::postgres::PgRow) -> Result<Server> {

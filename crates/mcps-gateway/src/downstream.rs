@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{Gateway, GatewayError, skills::build_sep2640_skills_list, skills::skill_uri};
 
-const PROTOCOL_VERSION: &str = "2025-03-26";
+const PROTOCOL_VERSION: &str = "2025-11-25";
 
 pub async fn handle_mcp_request(
     gateway: &Arc<Gateway>,

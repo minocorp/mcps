@@ -6,87 +6,34 @@ use std::{
 };
 
 use mcps_core::types::{CredOwner, Server};
-use serde_json::{Value, json};
+use rmcp::{
+    RoleClient, ServiceExt,
+    service::RunningService,
+    transport::child_process::{TokioChildProcess, process_wrap::tokio::CommandWrap},
+};
+use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, BufReader},
     sync::{Mutex, RwLock},
 };
 use uuid::Uuid;
 
-use crate::{GatewayError, Result, upstream::http::extract_rpc_result};
+use crate::{
+    GatewayError, Result,
+    upstream::{McpsClientHandler, dispatch_peer_rpc, map_init_error},
+};
 
 const IDLE_TTL: Duration = Duration::from_mins(15);
 const STDERR_CAP: usize = 200;
 
 struct StdioProcess {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    service: RunningService<RoleClient, McpsClientHandler>,
     last_used: Instant,
-    next_id: u64,
 }
 
 impl StdioProcess {
-    async fn rpc(
-        &mut self,
-        server_slug: &str,
-        method: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let mut line = serde_json::to_string(&req)?;
-        line.push('\n');
-
-        let fut =
-            async {
-                self.stdin.write_all(line.as_bytes()).await.map_err(|e| {
-                    GatewayError::Upstream(format!("{server_slug} stdin write: {e}"))
-                })?;
-                self.stdin.flush().await.map_err(|e| {
-                    GatewayError::Upstream(format!("{server_slug} stdin flush: {e}"))
-                })?;
-
-                let mut buf = String::new();
-                loop {
-                    buf.clear();
-                    let n = self.stdout.read_line(&mut buf).await.map_err(|e| {
-                        GatewayError::Upstream(format!("{server_slug} stdout read: {e}"))
-                    })?;
-                    if n == 0 {
-                        return Err(GatewayError::Upstream(format!(
-                            "{server_slug} stdio process exited"
-                        )));
-                    }
-                    let trimmed = buf.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                        continue;
-                    };
-                    if val.get("id").and_then(Value::as_u64) == Some(id) {
-                        self.last_used = Instant::now();
-                        return extract_rpc_result(server_slug, &val);
-                    }
-                }
-            };
-
-        tokio::time::timeout(timeout, fut)
-            .await
-            .map_err(|_| GatewayError::Timeout)?
-    }
-
-    async fn shutdown(&mut self) {
-        self.child.kill().await.ok();
+    async fn shutdown(self) {
+        self.service.cancel().await.ok();
     }
 }
 
@@ -117,33 +64,29 @@ impl StdioPool {
     }
 
     async fn reap_idle(&self) {
-        let slots: Vec<Arc<Mutex<Option<StdioProcess>>>> =
-            self.procs.read().await.values().cloned().collect();
+        let slots: Vec<ProcSlot> = self.procs.read().await.values().cloned().collect();
         for slot in slots {
             let mut guard = slot.lock().await;
-            if let Some(proc) = guard.as_mut()
-                && proc.last_used.elapsed() >= IDLE_TTL
-            {
+            let expired = guard.as_ref().is_some_and(|proc| {
+                proc.last_used.elapsed() >= IDLE_TTL || proc.service.is_closed()
+            });
+            if expired && let Some(proc) = guard.take() {
                 proc.shutdown().await;
-                *guard = None;
             }
         }
     }
 
     pub async fn shutdown_all(&self) {
-        let slots: Vec<Arc<Mutex<Option<StdioProcess>>>> =
-            self.procs.read().await.values().cloned().collect();
+        let slots: Vec<ProcSlot> = self.procs.write().await.drain().map(|(_, v)| v).collect();
         for slot in slots {
-            let mut guard = slot.lock().await;
-            if let Some(proc) = guard.as_mut() {
+            if let Some(proc) = slot.lock().await.take() {
                 proc.shutdown().await;
             }
-            *guard = None;
         }
     }
 
     pub async fn invalidate_server(&self, server_id: Uuid) {
-        let removed: Vec<Arc<Mutex<Option<StdioProcess>>>> = {
+        let removed: Vec<ProcSlot> = {
             let mut guard = self.procs.write().await;
             let keys: Vec<(Uuid, CredOwner)> = guard
                 .keys()
@@ -153,11 +96,9 @@ impl StdioPool {
             keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
         };
         for slot in removed {
-            let mut guard = slot.lock().await;
-            if let Some(proc) = guard.as_mut() {
+            if let Some(proc) = slot.lock().await.take() {
                 proc.shutdown().await;
             }
-            *guard = None;
         }
     }
 
@@ -181,7 +122,11 @@ impl StdioPool {
         let timeout =
             Duration::from_millis(u64::try_from(server.timeout_ms.max(1000)).unwrap_or(30_000));
 
-        if guard.is_none() {
+        let needs_spawn = guard.as_ref().is_none_or(|proc| proc.service.is_closed());
+        if needs_spawn {
+            if let Some(old) = guard.take() {
+                old.shutdown().await;
+            }
             let spawned = self.spawn_and_init(server, extra_env, timeout).await?;
             *guard = Some(spawned);
         }
@@ -192,15 +137,23 @@ impl StdioPool {
             ));
         };
 
-        let result = proc.rpc(&server.slug, method, params, timeout).await;
-        if result.is_err() {
-            proc.shutdown().await;
-            *guard = None;
+        let peer = proc.service.peer().clone();
+        let result = dispatch_peer_rpc(&peer, &server.slug, method, params, timeout).await;
+        match result {
+            Ok(val) => {
+                proc.last_used = Instant::now();
+                Ok(val)
+            }
+            Err(err) => {
+                if let Some(old) = guard.take() {
+                    old.shutdown().await;
+                }
+                Err(err)
+            }
         }
-        result
     }
 
-    async fn slot_for(&self, key: (Uuid, CredOwner)) -> Arc<Mutex<Option<StdioProcess>>> {
+    async fn slot_for(&self, key: (Uuid, CredOwner)) -> ProcSlot {
         if let Some(existing) = self.procs.read().await.get(&key) {
             return Arc::clone(existing);
         }
@@ -212,7 +165,7 @@ impl StdioPool {
         )
     }
 
-    async fn stderr_ring(&self, server_id: Uuid) -> Arc<Mutex<VecDeque<String>>> {
+    async fn stderr_ring(&self, server_id: Uuid) -> StderrRing {
         if let Some(existing) = self.stderr_logs.read().await.get(&server_id) {
             return Arc::clone(existing);
         }
@@ -238,41 +191,37 @@ impl StdioPool {
                 GatewayError::BadRequest(format!("stdio server '{}' missing command", server.slug))
             })?;
 
-        let mut cmd = Command::new(cmd_str);
-        cmd.args(&server.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        let args = server.args.clone();
+        let cwd = server
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let env_keys = server.env_keys.clone();
+        let extra = extra_env.clone();
 
-        if let Some(cwd) = &server.cwd
-            && !cwd.trim().is_empty()
-        {
-            cmd.current_dir(cwd);
-        }
-
-        for key in &server.env_keys {
-            if let Ok(val) = std::env::var(key) {
-                cmd.env(key, val);
+        let command = CommandWrap::with_new(cmd_str, move |cmd| {
+            cmd.args(&args);
+            if let Some(dir) = &cwd {
+                cmd.current_dir(dir);
             }
-        }
-        for (k, v) in extra_env {
-            cmd.env(k, v);
-        }
+            for key in &env_keys {
+                if let Ok(val) = std::env::var(key) {
+                    cmd.env(key, val);
+                }
+            }
+            for (k, v) in &extra {
+                cmd.env(k, v);
+            }
+        });
 
-        let mut child = cmd
+        let (transport, stderr_opt) = TokioChildProcess::builder(command)
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| GatewayError::Upstream(format!("failed to spawn '{cmd_str}': {e}")))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| GatewayError::Upstream("missing child stdin".to_owned()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| GatewayError::Upstream("missing child stdout".to_owned()))?;
 
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = stderr_opt {
             let ring = self.stderr_ring(server.id).await;
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
@@ -291,34 +240,14 @@ impl StdioPool {
             });
         }
 
-        let mut proc = StdioProcess {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
+        let service = tokio::time::timeout(timeout, McpsClientHandler.serve(transport))
+            .await
+            .map_err(|_| GatewayError::Timeout)?
+            .map_err(|e| map_init_error(&server.slug, &e))?;
+
+        Ok(StdioProcess {
+            service,
             last_used: Instant::now(),
-            next_id: 0,
-        };
-
-        let _ = proc
-            .rpc(
-                &server.slug,
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {
-                        "name": "mcps",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }),
-                timeout,
-            )
-            .await?;
-
-        let notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
-        proc.stdin.write_all(notif.as_bytes()).await.ok();
-        proc.stdin.flush().await.ok();
-
-        Ok(proc)
+        })
     }
 }

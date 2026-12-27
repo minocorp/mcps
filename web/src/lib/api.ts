@@ -194,6 +194,8 @@ export interface CuratedServer {
   icon?: string | null;
   featured: boolean;
   oauth_manual_client?: boolean;
+  oauth_app_url?: string | null;
+  oauth_env_configured?: boolean;
   tags: string[];
 }
 

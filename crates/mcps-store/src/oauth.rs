@@ -58,8 +58,29 @@ impl Store {
         return_to: &str,
     ) -> Result<String> {
         let state = random_urlsafe(32)?;
+        self.store_upstream_oauth_state(
+            vault,
+            &state,
+            server_id,
+            user_id,
+            code_verifier,
+            return_to,
+        )
+        .await?;
+        Ok(state)
+    }
+
+    pub async fn store_upstream_oauth_state(
+        &self,
+        vault: &Vault,
+        state: &str,
+        server_id: Uuid,
+        user_id: Uuid,
+        payload: &str,
+        return_to: &str,
+    ) -> Result<()> {
         let aad = state_aad(server_id, user_id);
-        let encrypted = vault.encrypt_bytes(code_verifier.as_bytes(), &aad)?;
+        let encrypted = vault.encrypt_bytes(payload.as_bytes(), &aad)?;
         let expires_at = Utc::now() + Duration::minutes(10);
 
         sqlx::query("DELETE FROM upstream_oauth_states WHERE expires_at < now()")
@@ -70,7 +91,7 @@ impl Store {
             "INSERT INTO upstream_oauth_states (state, server_id, user_id, code_verifier, return_to, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6)",
         )
-        .bind(&state)
+        .bind(state)
         .bind(server_id)
         .bind(user_id)
         .bind(encrypted)
@@ -79,7 +100,7 @@ impl Store {
         .execute(&self.pool)
         .await?;
 
-        Ok(state)
+        Ok(())
     }
 
     pub async fn consume_upstream_oauth_state(
@@ -124,17 +145,30 @@ impl Store {
         redirect_uris: &[String],
     ) -> Result<DownstreamClient> {
         let client_id = format!("mcps_client_{}", random_urlsafe(18)?);
+        self.upsert_oauth_client(&client_id, client_name, redirect_uris)
+            .await
+    }
+
+    pub async fn upsert_oauth_client(
+        &self,
+        client_id: &str,
+        client_name: &str,
+        redirect_uris: &[String],
+    ) -> Result<DownstreamClient> {
         sqlx::query(
-            "INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ($1, $2, $3)",
+            "INSERT INTO oauth_clients (client_id, client_name, redirect_uris)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (client_id)
+             DO UPDATE SET client_name = EXCLUDED.client_name, redirect_uris = EXCLUDED.redirect_uris",
         )
-        .bind(&client_id)
+        .bind(client_id)
         .bind(client_name)
         .bind(redirect_uris)
         .execute(&self.pool)
         .await?;
 
         Ok(DownstreamClient {
-            client_id,
+            client_id: client_id.to_owned(),
             client_name: client_name.to_owned(),
             redirect_uris: redirect_uris.to_vec(),
         })
