@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
-import { type Approval, type MeResponse, apiFetch } from '@/lib/api';
+import { ApiHttpError, type Approval, type MeResponse, apiFetch } from '@/lib/api';
+import { useTheme } from '@/lib/theme';
 import { Button } from '@/components/ui/button';
+import { McpsLogo } from '@/components/mcps/brand-mark';
 import { Layout, type NavTab } from '@/components/mcps/layout';
 import { ActivityPage } from '@/pages/activity';
 import { ConsentPage } from '@/pages/consent';
@@ -11,20 +14,63 @@ import { SkillsPage } from '@/pages/skills';
 import { TeamPage } from '@/pages/team';
 import { ToolsPage } from '@/pages/tools';
 
-function initialTab(): NavTab {
-  const path = window.location.pathname;
-  if (path.startsWith('/skills')) return 'skills';
-  if (path.startsWith('/tools')) return 'tools';
-  if (path.startsWith('/activity')) return 'activity';
-  if (path.startsWith('/team')) return 'team';
+interface RouteState {
+  pathname: string;
+  search: string;
+}
+
+function readRoute(): RouteState {
+  return {
+    pathname: window.location.pathname,
+    search: window.location.search,
+  };
+}
+
+function tabFromPath(pathname: string): NavTab {
+  if (pathname.startsWith('/skills')) return 'skills';
+  if (pathname.startsWith('/tools')) return 'tools';
+  if (pathname.startsWith('/activity')) return 'activity';
+  if (pathname.startsWith('/team')) return 'team';
   return 'servers';
+}
+
+function pageTitle(route: RouteState, signedIn: boolean): string {
+  if (!signedIn) return 'Sign in · MCPs';
+  if (route.pathname.startsWith('/consent')) {
+    const client = new URLSearchParams(route.search).get('client_name');
+    return client ? `Authorize ${client} · MCPs` : 'Authorize · MCPs';
+  }
+  const tab = tabFromPath(route.pathname);
+  if (tab === 'servers') {
+    const sub = new URLSearchParams(route.search).get('tab');
+    return sub === 'directory' ? 'Directory · MCPs' : 'Servers · MCPs';
+  }
+  if (tab === 'skills') return 'Skills · MCPs';
+  if (tab === 'tools') return 'Tools · MCPs';
+  if (tab === 'activity') return 'Activity · MCPs';
+  return 'Team · MCPs';
 }
 
 export function App() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<NavTab>(initialTab);
-  const [directoryTrigger, setDirectoryTrigger] = useState(0);
-  const isConsent = window.location.pathname.startsWith('/consent');
+  const { theme, toggleTheme } = useTheme();
+  const [route, setRoute] = useState<RouteState>(readRoute);
+
+  const navigate = useCallback((path: string, replace = false) => {
+    const target = new URL(path, window.location.origin);
+    if (replace) {
+      window.history.replaceState({}, '', `${target.pathname}${target.search}`);
+    } else {
+      window.history.pushState({}, '', `${target.pathname}${target.search}`);
+    }
+    setRoute({ pathname: target.pathname, search: target.search });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setRoute(readRoute());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -39,18 +85,26 @@ export function App() {
   });
 
   useEffect(() => {
+    document.title = pageTitle(route, Boolean(meQuery.data));
+  }, [route, meQuery.data]);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get('connected');
     const oauthErr = params.get('oauth_error');
     if (connected) {
       toast.success(`Connected ${connected}`);
-      window.history.replaceState({}, '', window.location.pathname);
+      params.delete('connected');
+      const qs = params.toString();
+      navigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`, true);
     }
     if (oauthErr) {
       toast.error(oauthErr);
-      window.history.replaceState({}, '', window.location.pathname);
+      params.delete('oauth_error');
+      const qs = params.toString();
+      navigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`, true);
     }
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     if (!meQuery.data) return;
@@ -78,48 +132,80 @@ export function App() {
     return () => es.close();
   }, [meQuery.data, qc]);
 
-  const selectTab = (next: NavTab) => {
-    setTab(next);
-    window.history.pushState({}, '', `/${next}`);
-  };
-
-  const openDirectory = () => {
-    setTab('servers');
-    setDirectoryTrigger((n) => n + 1);
-    window.history.pushState({}, '', '/servers?tab=directory');
-  };
+  const toaster = (
+    <Toaster
+      theme={theme}
+      position="bottom-right"
+      toastOptions={{
+        style: {
+          background: 'var(--surface)',
+          color: 'var(--fg)',
+          border: '1px solid var(--border-strong)',
+          boxShadow: 'var(--shadow-popover)',
+        },
+      }}
+    />
+  );
 
   if (meQuery.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-xs text-[var(--fg-muted)]">
-        Loading...
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)]">
+        <McpsLogo size="sm" className="opacity-60" />
       </div>
     );
   }
 
   if (meQuery.isError || !meQuery.data) {
-    return (
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="w-full max-w-sm rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3 text-center">
-          <div className="font-mono text-sm font-semibold">mcps</div>
-          <p className="text-xs text-[var(--fg-muted)]">Sign in to manage your MCP hub.</p>
-          <Button variant="primary" className="w-full" asChild>
-            <a href="/auth/oidc/login">Sign in with SSO</a>
-          </Button>
-        </div>
-      </div>
-    );
-  }
+    const isAuthError =
+      meQuery.error instanceof ApiHttpError &&
+      (meQuery.error.status === 401 || meQuery.error.status === 403);
 
-  if (isConsent) {
     return (
       <>
-        <ConsentPage me={meQuery.data} />
-        <Toaster position="bottom-right" />
+        <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4">
+          <div className="w-full max-w-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5 text-center">
+            <McpsLogo size="lg" />
+            {isAuthError || !meQuery.isError ? (
+              <>
+                <p className="text-xs text-[var(--fg-muted)]">
+                  Sign in to manage your MCP servers and skills.
+                </p>
+                <Button variant="primary" className="w-full" asChild>
+                  <a href="/auth/oidc/login">Sign in with SSO</a>
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-[var(--fg-muted)]">
+                  Unable to reach the server. Check your connection and try again.
+                </p>
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => void meQuery.refetch()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+        {toaster}
       </>
     );
   }
 
+  if (route.pathname.startsWith('/consent')) {
+    return (
+      <>
+        <ConsentPage me={meQuery.data} />
+        {toaster}
+      </>
+    );
+  }
+
+  const tab = tabFromPath(route.pathname);
   const pendingApprovals = (approvalsQuery.data?.approvals ?? []).filter(
     (a) => a.status === 'pending',
   ).length;
@@ -129,17 +215,22 @@ export function App() {
       <Layout
         me={meQuery.data}
         activeTab={tab}
-        onSelectTab={selectTab}
-        onOpenDirectory={openDirectory}
+        onNavigate={(p) => navigate(p)}
         pendingApprovals={pendingApprovals}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       >
-        {tab === 'servers' && <ServersPage me={meQuery.data} directoryTrigger={directoryTrigger} />}
+        {tab === 'servers' && (
+          <ServersPage me={meQuery.data} search={route.search} onNavigate={navigate} />
+        )}
         {tab === 'skills' && <SkillsPage me={meQuery.data} />}
-        {tab === 'tools' && <ToolsPage me={meQuery.data} />}
+        {tab === 'tools' && <ToolsPage me={meQuery.data} search={route.search} />}
         {tab === 'activity' && <ActivityPage />}
-        {tab === 'team' && <TeamPage me={meQuery.data} />}
+        {tab === 'team' && (
+          <TeamPage me={meQuery.data} search={route.search} onNavigate={navigate} />
+        )}
       </Layout>
-      <Toaster position="bottom-right" />
+      {toaster}
     </>
   );
 }

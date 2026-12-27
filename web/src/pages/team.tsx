@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, ShieldAlert, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -17,17 +17,42 @@ import {
 } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SnippetBox } from '@/components/mcps/snippet-box';
 import { ApprovalStatusDot } from '@/components/mcps/status-dot';
 
-export function TeamPage({ me }: { me: MeResponse }) {
+type TeamSubTab = 'connect' | 'approvals' | 'rules' | 'users' | 'webhook';
+
+function parseTeamTab(search: string, isAdmin: boolean): TeamSubTab {
+  const raw = new URLSearchParams(search).get('tab');
+  if (raw === 'approvals' || raw === 'rules') return raw;
+  if (isAdmin && (raw === 'users' || raw === 'webhook')) return raw;
+  return 'connect';
+}
+
+export function TeamPage({
+  me,
+  search,
+  onNavigate,
+}: {
+  me: MeResponse;
+  search: string;
+  onNavigate: (path: string, replace?: boolean) => void;
+}) {
   const qc = useQueryClient();
   const isAdmin = me.user.role === 'admin';
+  const activeTab = parseTeamTab(search, isAdmin);
 
   const [ruleOpen, setRuleOpen] = useState(false);
   const [serverGlob, setServerGlob] = useState('*');
@@ -49,7 +74,14 @@ export function TeamPage({ me }: { me: MeResponse }) {
 
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
-  const [webhookLoaded, setWebhookLoaded] = useState(false);
+  const [webhookInitialized, setWebhookInitialized] = useState(false);
+
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    run: () => void;
+  } | null>(null);
 
   const approvalsQuery = useQuery({
     queryKey: ['approvals'],
@@ -78,16 +110,18 @@ export function TeamPage({ me }: { me: MeResponse }) {
     queryFn: () => apiFetch<{ users: User[] }>('/api/v1/users'),
   });
 
-  useQuery({
+  const webhookQuery = useQuery({
     queryKey: ['webhook'],
-    enabled: isAdmin && !webhookLoaded,
-    queryFn: async () => {
-      const res = await apiFetch<{ url: string; has_secret: boolean }>('/api/v1/webhook');
-      setWebhookUrl(res.url);
-      setWebhookLoaded(true);
-      return res;
-    },
+    enabled: isAdmin,
+    queryFn: () => apiFetch<{ url: string; has_secret: boolean }>('/api/v1/webhook'),
   });
+
+  useEffect(() => {
+    if (webhookQuery.data && !webhookInitialized) {
+      setWebhookUrl(webhookQuery.data.url);
+      setWebhookInitialized(true);
+    }
+  }, [webhookQuery.data, webhookInitialized]);
 
   const decideMutation = useMutation({
     mutationFn: ({
@@ -155,7 +189,11 @@ export function TeamPage({ me }: { me: MeResponse }) {
 
   const deleteRuleMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/rules/${id}`, { method: 'DELETE' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['rules'] }),
+    onSuccess: () => {
+      toast.success('Rule deleted');
+      setConfirmAction(null);
+      void qc.invalidateQueries({ queryKey: ['rules'] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -175,13 +213,21 @@ export function TeamPage({ me }: { me: MeResponse }) {
 
   const revokeKeyMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/keys/${id}`, { method: 'DELETE' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['keys'] }),
+    onSuccess: () => {
+      toast.success('API key revoked');
+      setConfirmAction(null);
+      void qc.invalidateQueries({ queryKey: ['keys'] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const revokeAgentMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/agents/${id}`, { method: 'DELETE' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['keys'] }),
+    onSuccess: () => {
+      toast.success('Agent session revoked');
+      setConfirmAction(null);
+      void qc.invalidateQueries({ queryKey: ['keys'] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -201,7 +247,10 @@ export function TeamPage({ me }: { me: MeResponse }) {
         method: 'PATCH',
         body: JSON.stringify({ role, groups, disabled }),
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['users'] }),
+    onSuccess: () => {
+      toast.success('User updated');
+      void qc.invalidateQueries({ queryKey: ['users'] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -209,64 +258,103 @@ export function TeamPage({ me }: { me: MeResponse }) {
     mutationFn: () =>
       apiFetch('/api/v1/webhook', {
         method: 'PUT',
-        body: JSON.stringify({ url: webhookUrl, secret: webhookSecret }),
+        body: JSON.stringify({ url: webhookUrl.trim(), secret: webhookSecret }),
       }),
-    onSuccess: () => toast.success('Webhook saved'),
+    onSuccess: () => {
+      toast.success('Webhook saved');
+      setWebhookSecret('');
+      void qc.invalidateQueries({ queryKey: ['webhook'] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const approvals = approvalsQuery.data?.approvals ?? [];
+  const pendingCount = approvals.filter((a) => a.status === 'pending').length;
   const rules = rulesQuery.data?.rules ?? [];
   const keys = keysQuery.data?.keys ?? [];
   const agents = keysQuery.data?.agents ?? [];
   const users = usersQuery.data?.users ?? [];
   const servers = serversQuery.data?.servers ?? [];
 
+  const selectTab = (next: TeamSubTab) => {
+    onNavigate(next === 'connect' ? '/team' : `/team?tab=${next}`);
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Team &amp; Access</h1>
-        <p className="text-xs text-[var(--fg-muted)]">
-          Manage connected agents, static keys, guardrail rules, approvals, and team roles.
+        <h1 className="text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[var(--fg)]">
+          Team &amp; Access
+        </h1>
+        <p className="mt-1 text-xs text-[var(--fg-muted)]">
+          Connect coding agents, issue API keys, configure rules, and manage approvals.
         </p>
       </div>
 
-      <Tabs defaultValue="connect">
+      <Tabs value={activeTab} onValueChange={(v) => selectTab(v as TeamSubTab)}>
         <TabsList>
           <TabsTrigger value="connect">Connect &amp; Keys</TabsTrigger>
-          <TabsTrigger value="approvals">
-            Approvals ({approvals.filter((a) => a.status === 'pending').length})
-          </TabsTrigger>
+          <TabsTrigger value="approvals">Approvals ({pendingCount})</TabsTrigger>
           <TabsTrigger value="rules">Rules ({rules.length})</TabsTrigger>
           {isAdmin && <TabsTrigger value="users">Users ({users.length})</TabsTrigger>}
           {isAdmin && <TabsTrigger value="webhook">Webhook</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="connect" className="pt-4 space-y-5">
-          <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-            <div className="text-xs font-medium text-[var(--fg)]">Connect coding agents</div>
-            <SnippetBox label="MCP URL (OAuth 2.1 — Antigravity, Claude Code, Codex, Cursor, OpenCode)" value={me.mcp_url} />
-            <SnippetBox label="One-command CLI connect" value={`mcps connect ${me.mcp_url}`} />
+        <TabsContent value="connect" className="pt-5 space-y-6">
+          <div className="space-y-3">
+            <h2 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
+              Connect coding agents
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <SnippetBox label="MCP URL (OAuth 2.1)" value={me.mcp_url} compact />
+              <SnippetBox label="CLI quick connect" value={`mcps connect ${me.mcp_url}`} compact />
+            </div>
           </div>
 
-          <div className="space-y-2">
-            <h2 className="text-xs font-medium uppercase tracking-wide text-[var(--fg-muted)]">
+          <div className="space-y-2.5">
+            <h2 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
               OAuth connected agents
             </h2>
             <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-              {agents.length === 0 && (
-                <div className="p-5 text-xs text-[var(--fg-muted)]">No OAuth agent sessions yet.</div>
+              {keysQuery.isLoading && (
+                <div className="p-4">
+                  <div className="h-9 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                </div>
+              )}
+              {!keysQuery.isLoading && agents.length === 0 && (
+                <div className="px-4 py-6 text-xs text-[var(--fg-muted)]">
+                  No OAuth agent sessions yet.
+                </div>
               )}
               {agents.map((a) => (
-                <div key={a.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div
+                  key={a.id}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 ${a.revoked_at ? 'opacity-55' : ''}`}
+                >
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium">{a.client_name}</div>
-                    <div className="font-mono text-[11px] text-[var(--fg-muted)]">
-                      {a.revoked_at ? 'revoked' : a.last_used_at ? `last used ${new Date(a.last_used_at).toLocaleString()}` : 'active'}
+                    <div className="text-[13px] font-medium text-[var(--fg)]">{a.client_name}</div>
+                    <div className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                      {a.revoked_at
+                        ? 'revoked'
+                        : a.last_used_at
+                          ? `last used ${new Date(a.last_used_at).toLocaleString()}`
+                          : 'active'}
                     </div>
                   </div>
                   {!a.revoked_at && (
-                    <Button variant="ghost" size="sm" onClick={() => revokeAgentMutation.mutate(a.id)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmAction({
+                          title: `Revoke ${a.client_name}?`,
+                          description:
+                            'Immediately disconnects this agent session. It will need to re-authorize.',
+                          confirmLabel: 'Revoke session',
+                          run: () => revokeAgentMutation.mutate(a.id),
+                        })
+                      }
+                    >
                       Revoke
                     </Button>
                   )}
@@ -275,12 +363,20 @@ export function TeamPage({ me }: { me: MeResponse }) {
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-xs font-medium uppercase tracking-wide text-[var(--fg-muted)]">
-                Static API keys (CI, scripts, pi)
+              <h2 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
+                Static API keys
               </h2>
-              <div className="flex items-center gap-2">
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (newKeyName.trim() && !createKeyMutation.isPending) {
+                    createKeyMutation.mutate();
+                  }
+                }}
+              >
                 <Input
                   placeholder="Key name (e.g. macbook-pi)"
                   value={newKeyName}
@@ -288,40 +384,80 @@ export function TeamPage({ me }: { me: MeResponse }) {
                   className="sm:w-52"
                 />
                 <Button
+                  type="submit"
                   variant="primary"
                   size="sm"
                   disabled={!newKeyName.trim() || createKeyMutation.isPending}
-                  onClick={() => createKeyMutation.mutate()}
                 >
                   Create key
                 </Button>
-              </div>
+              </form>
             </div>
 
             {createdToken && (
-              <div className="rounded-lg border border-[var(--status-warn)]/40 bg-[var(--status-warn)]/10 p-3 space-y-2">
-                <div className="text-xs font-medium">Copy this key now — it will not be shown again.</div>
-                <SnippetBox value={createdToken} />
+              <div className="rounded-lg border border-[var(--status-warn)]/35 bg-[var(--status-warn)]/10 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--fg)]">
+                    Copy this key now — it will not be shown again.
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setCreatedToken(null)}
+                    aria-label="Dismiss key"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                <SnippetBox value={createdToken} compact />
               </div>
             )}
 
             <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-              {keys.length === 0 && (
-                <div className="p-5 text-xs text-[var(--fg-muted)]">No static keys issued.</div>
+              {keysQuery.isLoading && (
+                <div className="p-4">
+                  <div className="h-9 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                </div>
+              )}
+              {!keysQuery.isLoading && keys.length === 0 && (
+                <div className="px-4 py-6 text-xs text-[var(--fg-muted)]">
+                  No static keys issued.
+                </div>
               )}
               {keys.map((k) => (
-                <div key={k.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div
+                  key={k.id}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 ${k.revoked_at ? 'opacity-55' : ''}`}
+                >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-medium">{k.name}</span>
-                      <Badge className="font-mono">mcps_{k.key_prefix}_...</Badge>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-[13px] font-medium text-[var(--fg)]">{k.name}</span>
+                      <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                        mcps_{k.key_prefix}_...
+                      </span>
                     </div>
-                    <div className="font-mono text-[11px] text-[var(--fg-muted)]">
-                      {k.revoked_at ? 'revoked' : k.last_used_at ? `used ${new Date(k.last_used_at).toLocaleString()}` : 'never used'}
+                    <div className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                      {k.revoked_at
+                        ? 'revoked'
+                        : k.last_used_at
+                          ? `used ${new Date(k.last_used_at).toLocaleString()}`
+                          : 'never used'}
                     </div>
                   </div>
                   {!k.revoked_at && (
-                    <Button variant="ghost" size="sm" onClick={() => revokeKeyMutation.mutate(k.id)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmAction({
+                          title: `Revoke key "${k.name}"?`,
+                          description:
+                            'Clients using this API key will immediately lose access to /mcp.',
+                          confirmLabel: 'Revoke key',
+                          run: () => revokeKeyMutation.mutate(k.id),
+                        })
+                      }
+                    >
                       Revoke
                     </Button>
                   )}
@@ -331,7 +467,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
           </div>
         </TabsContent>
 
-        <TabsContent value="approvals" className="pt-4 space-y-4">
+        <TabsContent value="approvals" className="pt-5 space-y-4">
           <div className="flex justify-end">
             <Button variant="outline" size="sm" onClick={() => setReqOpen(true)}>
               <ShieldAlert className="h-3.5 w-3.5" />
@@ -339,20 +475,30 @@ export function TeamPage({ me }: { me: MeResponse }) {
             </Button>
           </div>
           <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-            {approvals.length === 0 && (
-              <div className="p-8 text-center text-xs text-[var(--fg-muted)]">
+            {approvalsQuery.isLoading && (
+              <div className="p-4">
+                <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+              </div>
+            )}
+            {!approvalsQuery.isLoading && approvals.length === 0 && (
+              <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
                 No approval requests.
               </div>
             )}
             {approvals.map((a) => (
-              <div key={a.id} className="p-3.5 space-y-2.5">
+              <div key={a.id} className="px-4 py-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <ApprovalStatusDot status={a.status} />
-                    <span className="font-mono text-[13px] font-medium">
-                      {a.server_slug ?? a.server_id}__{a.tool_name}
+                    <span className="font-mono text-[13px]">
+                      <span className="text-[var(--fg-subtle)]">
+                        {a.server_slug ?? a.server_id}__
+                      </span>
+                      <span className="font-medium text-[var(--fg)]">{a.tool_name}</span>
                     </span>
-                    <Badge>{a.args_hash ? 'single call' : 'timed grant'}</Badge>
+                    <span className="text-[11px] text-[var(--fg-subtle)]">
+                      · {a.args_hash ? 'single call' : 'timed grant'}
+                    </span>
                   </div>
                   <span className="text-xs text-[var(--fg-muted)]">
                     {a.requester_email ?? a.requester_id} · {a.agent_name}
@@ -360,7 +506,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                 </div>
                 {a.reason && <div className="text-xs text-[var(--fg-muted)]">{a.reason}</div>}
                 {a.args_preview && (
-                  <pre className="overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg)] p-2 font-mono text-[11px]">
+                  <pre className="overflow-auto rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-2.5 font-mono text-[11px]">
                     {JSON.stringify(a.args_preview, null, 2)}
                   </pre>
                 )}
@@ -370,6 +516,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                       variant="primary"
                       size="sm"
                       className="min-h-10 sm:min-h-8"
+                      disabled={decideMutation.isPending}
                       onClick={() => decideMutation.mutate({ id: a.id, approved: true })}
                     >
                       <Check className="h-3.5 w-3.5" />
@@ -379,6 +526,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                       variant="outline"
                       size="sm"
                       className="min-h-10 sm:min-h-8"
+                      disabled={decideMutation.isPending}
                       onClick={() =>
                         decideMutation.mutate({ id: a.id, approved: true, grantMinutes: 30 })
                       }
@@ -389,6 +537,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                       variant="danger"
                       size="sm"
                       className="min-h-10 sm:min-h-8"
+                      disabled={decideMutation.isPending}
                       onClick={() => decideMutation.mutate({ id: a.id, approved: false })}
                     >
                       <X className="h-3.5 w-3.5" />
@@ -401,7 +550,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
           </div>
         </TabsContent>
 
-        <TabsContent value="rules" className="pt-4 space-y-4">
+        <TabsContent value="rules" className="pt-5 space-y-4">
           {isAdmin && (
             <div className="flex justify-end">
               <Button variant="primary" size="sm" onClick={() => setRuleOpen(true)}>
@@ -411,31 +560,37 @@ export function TeamPage({ me }: { me: MeResponse }) {
             </div>
           )}
           <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-            {rules.length === 0 && (
-              <div className="p-8 text-center text-xs text-[var(--fg-muted)]">
-                No rules configured. All enabled tools default to allow.
+            {rulesQuery.isLoading && (
+              <div className="p-4">
+                <div className="h-10 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+              </div>
+            )}
+            {!rulesQuery.isLoading && rules.length === 0 && (
+              <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
+                No rules configured. Enabled tools default to allow.
               </div>
             )}
             {rules.map((r) => (
-              <div key={r.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-hover)]/50"
+              >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
-                      className={
-                        r.action === 'deny'
-                          ? 'text-[var(--status-error)] border-[var(--status-error)]/30'
-                          : r.action === 'ask'
-                            ? 'text-[var(--status-warn)] border-[var(--status-warn)]/30'
-                            : 'text-[var(--status-ok)]'
+                      variant={
+                        r.action === 'deny' ? 'danger' : r.action === 'ask' ? 'warn' : 'ok'
                       }
                     >
                       {r.action}
                     </Badge>
-                    <span className="font-mono text-[13px]">
+                    <span className="font-mono text-[13px] text-[var(--fg)]">
                       {r.server_glob}:{r.tool_glob}
                     </span>
-                    <Badge>role:{r.target_role}</Badge>
-                    {r.destructive_only && <Badge>destructive only</Badge>}
+                    <span className="text-xs text-[var(--fg-muted)]">
+                      · role:{r.target_role}
+                      {r.destructive_only ? ' · destructive only' : ''}
+                    </span>
                   </div>
                   {r.note && <div className="text-xs text-[var(--fg-muted)]">{r.note}</div>}
                 </div>
@@ -443,8 +598,16 @@ export function TeamPage({ me }: { me: MeResponse }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    onClick={() => deleteRuleMutation.mutate(r.id)}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: 'Delete rule?',
+                        description: `Removes the ${r.action} rule matching ${r.server_glob}:${r.tool_glob}.`,
+                        confirmLabel: 'Delete rule',
+                        run: () => deleteRuleMutation.mutate(r.id),
+                      })
+                    }
                     aria-label="Delete rule"
+                    title="Delete rule"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -455,57 +618,88 @@ export function TeamPage({ me }: { me: MeResponse }) {
         </TabsContent>
 
         {isAdmin && (
-          <TabsContent value="users" className="pt-4">
+          <TabsContent value="users" className="pt-5">
             <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-              {users.map((u) => (
-                <div
-                  key={u.id}
-                  className="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-[13px] truncate">{u.email}</div>
-                    <div className="text-xs text-[var(--fg-muted)]">
-                      {u.name} · {u.auth_source}
+              {usersQuery.isLoading && (
+                <div className="p-4">
+                  <div className="h-10 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+                </div>
+              )}
+              {!usersQuery.isLoading && users.length === 0 && (
+                <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
+                  No users found.
+                </div>
+              )}
+              {users.map((u) => {
+                const currentGroups = u.groups.join(', ');
+                return (
+                  <div
+                    key={u.id}
+                    className={`flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between ${u.disabled ? 'opacity-55' : ''}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[13px] font-medium text-[var(--fg)]">
+                          {u.email}
+                        </span>
+                        {u.disabled && <Badge variant="danger">disabled</Badge>}
+                      </div>
+                      <div className="text-xs text-[var(--fg-muted)]">
+                        {u.name} · {u.auth_source}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        defaultValue={currentGroups}
+                        placeholder="groups (eng, ops)"
+                        className="w-44"
+                        onBlur={(e) => {
+                          const next = e.target.value
+                            .split(',')
+                            .map((g) => g.trim())
+                            .filter(Boolean);
+                          if (next.join(', ') !== currentGroups) {
+                            updateUserMutation.mutate({ id: u.id, groups: next });
+                          }
+                        }}
+                      />
+                      <Select
+                        value={u.role}
+                        onValueChange={(role) =>
+                          updateUserMutation.mutate({ id: u.id, role: role as Role })
+                        }
+                      >
+                        <SelectTrigger className="w-28">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="admin">admin</SelectItem>
+                          <SelectItem value="member">member</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      defaultValue={u.groups.join(', ')}
-                      placeholder="groups (eng, ops)"
-                      className="w-40"
-                      onBlur={(e) => {
-                        const groups = e.target.value
-                          .split(',')
-                          .map((g) => g.trim())
-                          .filter(Boolean);
-                        updateUserMutation.mutate({ id: u.id, groups });
-                      }}
-                    />
-                    <Select
-                      value={u.role}
-                      onValueChange={(role) =>
-                        updateUserMutation.mutate({ id: u.id, role: role as Role })
-                      }
-                    >
-                      <SelectTrigger className="w-28">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="admin">admin</SelectItem>
-                        <SelectItem value="member">member</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </TabsContent>
         )}
 
         {isAdmin && (
-          <TabsContent value="webhook" className="pt-4">
-            <div className="max-w-lg space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-              <div className="text-xs font-medium">Approval notification webhook (Buzz / Slack)</div>
+          <TabsContent value="webhook" className="pt-5">
+            <form
+              className="max-w-lg space-y-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!saveWebhookMutation.isPending) saveWebhookMutation.mutate();
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[var(--fg)]">
+                  Approval notification webhook
+                </div>
+                {webhookQuery.data?.has_secret && <Badge variant="ok">HMAC configured</Badge>}
+              </div>
               <label className="block space-y-1 text-xs">
                 <span className="text-[var(--fg-muted)]">Webhook URL</span>
                 <Input
@@ -515,24 +709,32 @@ export function TeamPage({ me }: { me: MeResponse }) {
                 />
               </label>
               <label className="block space-y-1 text-xs">
-                <span className="text-[var(--fg-muted)]">HMAC signing secret (optional)</span>
+                <span className="text-[var(--fg-muted)]">
+                  HMAC signing secret (leave blank to keep existing)
+                </span>
                 <Input
                   type="password"
                   value={webhookSecret}
                   onChange={(e) => setWebhookSecret(e.target.value)}
                 />
               </label>
-              <Button variant="primary" size="sm" onClick={() => saveWebhookMutation.mutate()}>
+              <Button type="submit" variant="primary" size="sm" disabled={saveWebhookMutation.isPending}>
                 Save webhook
               </Button>
-            </div>
+            </form>
           </TabsContent>
         )}
       </Tabs>
 
       <Dialog open={ruleOpen} onOpenChange={setRuleOpen}>
-        <DialogContent title="Add Rule" description="Evaluated as deny > ask > allow.">
-          <div className="space-y-3">
+        <DialogContent title="Add rule" description="Evaluated in priority order: deny > ask > allow.">
+          <form
+            className="space-y-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!createRuleMutation.isPending) createRuleMutation.mutate();
+            }}
+          >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 text-xs">
                 <span className="text-[var(--fg-muted)]">Server glob</span>
@@ -558,7 +760,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                 </Select>
               </label>
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--fg-muted)]">Applies to role</span>
+                <span className="text-[var(--fg-muted)]">Applies to</span>
                 <Select value={ruleRole} onValueChange={setRuleRole}>
                   <SelectTrigger>
                     <SelectValue />
@@ -587,7 +789,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
               </label>
             </div>
             <label className="flex items-center justify-between text-xs">
-              <span className="text-[var(--fg-muted)]">Only match destructiveHint tools</span>
+              <span className="text-[var(--fg-muted)]">Only match destructive tools</span>
               <Switch checked={destructiveOnly} onCheckedChange={setDestructiveOnly} />
             </label>
             <label className="block space-y-1 text-xs">
@@ -599,20 +801,31 @@ export function TeamPage({ me }: { me: MeResponse }) {
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setRuleOpen(false)}>
+              <Button type="button" variant="ghost" onClick={() => setRuleOpen(false)}>
                 Cancel
               </Button>
-              <Button variant="primary" onClick={() => createRuleMutation.mutate()}>
+              <Button type="submit" variant="primary" disabled={createRuleMutation.isPending}>
                 Add rule
               </Button>
             </div>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
 
       <Dialog open={reqOpen} onOpenChange={setReqOpen}>
-        <DialogContent title="Request Timed Access" description="Request temporary access to a restricted server or tool.">
-          <div className="space-y-3">
+        <DialogContent
+          title="Request timed access"
+          description="Request temporary access to a restricted server or tool."
+        >
+          <form
+            className="space-y-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (reqServer && reqReason.trim() && !requestAccessMutation.isPending) {
+                requestAccessMutation.mutate();
+              }
+            }}
+          >
             <label className="block space-y-1 text-xs">
               <span className="text-[var(--fg-muted)]">Server</span>
               <Select value={reqServer} onValueChange={setReqServer}>
@@ -622,7 +835,7 @@ export function TeamPage({ me }: { me: MeResponse }) {
                 <SelectContent>
                   {servers.map((v) => (
                     <SelectItem key={v.server.id} value={v.server.slug}>
-                      {v.server.slug}
+                      {v.server.display_name} ({v.server.slug})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -635,7 +848,13 @@ export function TeamPage({ me }: { me: MeResponse }) {
               </label>
               <label className="space-y-1 text-xs">
                 <span className="text-[var(--fg-muted)]">Minutes</span>
-                <Input value={reqMinutes} onChange={(e) => setReqMinutes(e.target.value)} />
+                <Input
+                  type="number"
+                  min={1}
+                  max={480}
+                  value={reqMinutes}
+                  onChange={(e) => setReqMinutes(e.target.value)}
+                />
               </label>
             </div>
             <label className="block space-y-1 text-xs">
@@ -647,20 +866,34 @@ export function TeamPage({ me }: { me: MeResponse }) {
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setReqOpen(false)}>
+              <Button type="button" variant="ghost" onClick={() => setReqOpen(false)}>
                 Cancel
               </Button>
               <Button
+                type="submit"
                 variant="primary"
-                disabled={!reqServer || !reqReason.trim()}
-                onClick={() => requestAccessMutation.mutate()}
+                disabled={!reqServer || !reqReason.trim() || requestAccessMutation.isPending}
               >
                 Submit request
               </Button>
             </div>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(o) => !o && setConfirmAction(null)}
+        title={confirmAction?.title ?? ''}
+        description={confirmAction?.description ?? ''}
+        confirmLabel={confirmAction?.confirmLabel ?? 'Confirm'}
+        pending={
+          deleteRuleMutation.isPending ||
+          revokeKeyMutation.isPending ||
+          revokeAgentMutation.isPending
+        }
+        onConfirm={() => confirmAction?.run()}
+      />
     </div>
   );
 }

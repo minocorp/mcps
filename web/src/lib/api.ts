@@ -212,6 +212,16 @@ export interface RegistrySearchResponse {
   warning?: string | null;
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',
@@ -229,7 +239,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
-    throw new Error(message);
+    throw new ApiHttpError(message, res.status);
   }
   return data as T;
 }
