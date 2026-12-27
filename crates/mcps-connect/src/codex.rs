@@ -108,7 +108,7 @@ mod tests {
         let outcome = connect(
             &tmp,
             &ConnectOptions {
-                mcp_url: "https://mcps.minocorp.io/mcp".to_owned(),
+                mcp_url: "https://mcps.example.com/mcp".to_owned(),
                 bearer_token: None,
                 dry_run: false,
                 clean_names: vec![],
@@ -118,7 +118,7 @@ mod tests {
         .unwrap();
 
         assert!(outcome.preview.contains("# my codex config"));
-        assert!(outcome.preview.contains("https://mcps.minocorp.io/mcp"));
+        assert!(outcome.preview.contains("https://mcps.example.com/mcp"));
         fs::remove_dir_all(&tmp).ok();
     }
 }

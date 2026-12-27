@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { type MeResponse, type SkillFile, type SkillSource, apiFetch } from '@/lib/api';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -83,6 +84,7 @@ export function SkillsPage({ me }: { me: MeResponse }) {
   });
 
   const sources = data?.sources ?? [];
+  const totalDocs = (data?.files ?? []).filter((f) => f.rel_path === 'SKILL.md').length;
   const skillDocs = useMemo(() => {
     const all = (data?.files ?? []).filter((f) => f.rel_path === 'SKILL.md');
     const q = skillQuery.trim().toLowerCase();
@@ -94,8 +96,6 @@ export function SkillsPage({ me }: { me: MeResponse }) {
         f.description.toLowerCase().includes(q),
     );
   }, [data?.files, skillQuery]);
-
-  const totalDocs = (data?.files ?? []).filter((f) => f.rel_path === 'SKILL.md').length;
 
   const copySkillContent = async (content: string) => {
     try {
@@ -115,7 +115,8 @@ export function SkillsPage({ me }: { me: MeResponse }) {
             Skills
           </h1>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
-            Sync Git repositories containing SKILL.md files and serve them to connected agents.
+            Sync Git repositories containing <code className="font-mono">SKILL.md</code> files and
+            serve them to connected agents over SEP-2640.
           </p>
         </div>
         {isAdmin && (
@@ -126,65 +127,87 @@ export function SkillsPage({ me }: { me: MeResponse }) {
         )}
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-        {isLoading && (
-          <div className="space-y-3 p-4">
-            <div className="h-10 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
-          </div>
-        )}
-        {!isLoading && sources.length === 0 && (
-          <div className="px-6 py-10 text-center text-xs text-[var(--fg-muted)]">
-            No skill repositories connected yet.
-          </div>
-        )}
-        {sources.map((src) => {
-          const isSyncing = syncingSlug === src.slug;
-          return (
-            <div
-              key={src.id}
-              className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-[var(--surface-hover)]/50"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="text-[13px] font-medium text-[var(--fg)]">{src.slug}</span>
-                  {src.last_commit && (
-                    <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
-                      {src.last_commit.slice(0, 7)}
-                    </span>
-                  )}
-                </div>
-                <div className="truncate font-mono text-[11px] text-[var(--fg-muted)]">
-                  {src.repo_url} · {src.branch ?? 'main'}
-                </div>
-                {src.last_error && (
-                  <div className="text-xs text-[var(--status-error)]">{src.last_error}</div>
-                )}
-              </div>
+      <div className="space-y-2">
+        <h2 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
+          Repositories ({sources.length})
+        </h2>
+        <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+          {isLoading && (
+            <div className="space-y-3 p-4">
+              <div className="h-10 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+            </div>
+          )}
+          {!isLoading && sources.length === 0 && (
+            <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
+              <p className="max-w-sm text-xs text-[var(--fg-muted)]">
+                No skill repositories connected yet. Add any public or private Git repo with
+                directories containing <code className="font-mono">SKILL.md</code>.
+              </p>
               {isAdmin && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => syncMutation.mutate(src.slug)}
-                    disabled={isSyncing}
-                  >
-                    <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                    {isSyncing ? 'Syncing' : 'Sync'}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setDeleteTarget(src)}
-                    aria-label={`Remove ${src.slug}`}
-                    title="Remove repository"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
+                <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add repository
+                </Button>
               )}
             </div>
-          );
-        })}
+          )}
+          {sources.map((src) => {
+            const isSyncing = syncingSlug === src.slug;
+            return (
+              <div
+                key={src.id}
+                className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-[var(--surface-hover)]/50"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span
+                      className={cn(
+                        'h-1.5 w-1.5 rounded-full shrink-0',
+                        src.last_error ? 'bg-[var(--status-error)]' : 'bg-[var(--status-ok)]',
+                      )}
+                    />
+                    <span className="text-[13px] font-medium text-[var(--fg)]">{src.slug}</span>
+                    {src.last_commit && (
+                      <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+                        {src.last_commit.slice(0, 7)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate pl-3.5 font-mono text-[11px] text-[var(--fg-muted)]">
+                    {src.repo_url} · {src.branch ?? 'main'}
+                  </div>
+                  {src.last_error && (
+                    <div className="pl-3.5 text-xs text-[var(--status-error)]">
+                      {src.last_error}
+                    </div>
+                  )}
+                </div>
+                {isAdmin && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => syncMutation.mutate(src.slug)}
+                      disabled={isSyncing}
+                    >
+                      <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                      {isSyncing ? 'Syncing' : 'Sync'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => setDeleteTarget(src)}
+                      aria-label={`Remove ${src.slug}`}
+                      title="Remove repository"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {totalDocs > 0 && (
@@ -214,42 +237,49 @@ export function SkillsPage({ me }: { me: MeResponse }) {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-            {skillDocs.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[var(--fg-muted)]">
-                No skills match “{skillQuery.trim()}”.
-              </div>
-            ) : (
-              skillDocs.map((file) => (
-                <button
-                  key={`${file.source_id}:${file.skill_name}`}
-                  type="button"
-                  onClick={() => {
-                    setCopiedContent(false);
-                    setSelectedFile(file);
-                  }}
-                  className="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-hover)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] cursor-pointer sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[13px] font-medium text-[var(--fg)]">
+          {skillDocs.length === 0 ? (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 text-center text-xs text-[var(--fg-muted)]">
+              No skills match “{skillQuery.trim()}”.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+              {skillDocs.map((file, idx) => {
+                const total = skillDocs.length;
+                const isLastRowDesktop = idx >= total - (total % 2 === 0 ? 2 : 1);
+                const isLastRowMobile = idx === total - 1;
+                return (
+                  <button
+                    key={`${file.source_id}:${file.skill_name}`}
+                    type="button"
+                    onClick={() => {
+                      setCopiedContent(false);
+                      setSelectedFile(file);
+                    }}
+                    className={cn(
+                      'flex flex-col gap-1 px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-hover)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] cursor-pointer border-[var(--border)]',
+                      !isLastRowMobile && 'border-b',
+                      isLastRowDesktop && 'md:border-b-0',
+                      idx % 2 === 0 && 'md:border-r',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[13px] font-medium text-[var(--fg)]">
                         {file.skill_name}
                       </span>
-                      <span className="text-xs text-[var(--fg-subtle)]">· {file.source_slug}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-[var(--fg-subtle)]">
+                        {file.source_slug} · {formatBytes(file.byte_size)}
+                      </span>
                     </div>
                     {file.description && (
-                      <p className="mt-0.5 truncate text-xs text-[var(--fg-muted)]">
+                      <p className="line-clamp-2 text-xs text-[var(--fg-muted)]">
                         {file.description}
                       </p>
                     )}
-                  </div>
-                  <span className="shrink-0 font-mono text-[11px] text-[var(--fg-subtle)]">
-                    {formatBytes(file.byte_size)} · {file.sha256.slice(0, 10)}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -262,12 +292,11 @@ export function SkillsPage({ me }: { me: MeResponse }) {
               : undefined
           }
           subtitleMono
-        >
-          {selectedFile && (
-            <div className="space-y-3">
+          footer={
+            selectedFile && (
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-[11px] text-[var(--fg-muted)]">
-                  {formatBytes(selectedFile.byte_size)} · sha256:{selectedFile.sha256.slice(0, 16)}
+                <span className="truncate font-mono text-[11px] text-[var(--fg-subtle)]">
+                  {formatBytes(selectedFile.byte_size)} · sha256:{selectedFile.sha256.slice(0, 12)}
                 </span>
                 <Button
                   variant="outline"
@@ -275,17 +304,20 @@ export function SkillsPage({ me }: { me: MeResponse }) {
                   onClick={() => void copySkillContent(selectedFile.content)}
                 >
                   {copiedContent ? (
-                    <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                    <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copiedContent ? 'Copied' : 'Copy'}
+                  {copiedContent ? 'Copied' : 'Copy SKILL.md'}
                 </Button>
               </div>
-              <pre className="whitespace-pre-wrap rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 font-mono text-xs leading-relaxed text-[var(--fg)] overflow-x-auto">
-                {selectedFile.content}
-              </pre>
-            </div>
+            )
+          }
+        >
+          {selectedFile && (
+            <pre className="whitespace-pre-wrap rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 font-mono text-xs leading-relaxed text-[var(--fg)] overflow-x-auto">
+              {selectedFile.content}
+            </pre>
           )}
         </SheetContent>
       </Sheet>
@@ -307,7 +339,7 @@ export function SkillsPage({ me }: { me: MeResponse }) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 text-xs">
                 <span className="text-[var(--fg-muted)]">Slug</span>
-                <Input placeholder="minocorp" value={slug} onChange={(e) => setSlug(e.target.value)} />
+                <Input placeholder="acme" value={slug} onChange={(e) => setSlug(e.target.value)} />
               </label>
               <label className="space-y-1 text-xs">
                 <span className="text-[var(--fg-muted)]">Branch</span>
@@ -317,7 +349,7 @@ export function SkillsPage({ me }: { me: MeResponse }) {
             <label className="block space-y-1 text-xs">
               <span className="text-[var(--fg-muted)]">Repository URL</span>
               <Input
-                placeholder="https://github.com/minocorp/skills.git"
+                placeholder="https://github.com/acme/skills.git"
                 value={repoUrl}
                 onChange={(e) => setRepoUrl(e.target.value)}
               />

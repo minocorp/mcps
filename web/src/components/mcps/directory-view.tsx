@@ -631,22 +631,38 @@ export function DirectoryView({
             </kbd>
           )}
         </div>
-        {isAdmin && (
-          <div className="flex items-center gap-2 shrink-0">
-            <Button
-              variant="outline"
-              onClick={() => onNavigate('/team?tab=providers')}
-              title="Configure shared OAuth apps (Google, Microsoft, Slack...)"
+        <div
+          role="group"
+          aria-label="Filter by transport"
+          className="no-scrollbar inline-flex shrink-0 items-center overflow-x-auto rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5"
+        >
+          {(
+            [
+              ['all', 'All', Layers],
+              ['http', 'Remote', Globe],
+              ['builtin', 'Built-in', Cpu],
+              ['stdio', 'Container', Terminal],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTransportFilter(key)}
+              className={cn(
+                'inline-flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                transportFilter === key
+                  ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)]',
+              )}
             >
-              <Settings2 className="h-3.5 w-3.5" />
-              OAuth Apps
-            </Button>
-            <Button variant="outline" onClick={() => onOpenCustom()}>
-              <Plus className="h-3.5 w-3.5" />
-              Custom URL
-            </Button>
-          </div>
-        )}
+              <Icon className="h-3 w-3" />
+              {label}
+              <span className="font-mono text-[10px] text-[var(--fg-subtle)]">
+                {transportCounts[key]}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {!isAdmin && (
@@ -674,10 +690,10 @@ export function DirectoryView({
               One-click suites
             </h2>
             <span className="text-[11px] text-[var(--fg-subtle)]">
-              Install and sign in once across multiple servers
+              Install and sign in once
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {suites.map((suite) => {
               const members = suiteMembers.get(suite.id) ?? [];
               const installedCount = members.filter((m) =>
@@ -688,7 +704,7 @@ export function DirectoryView({
                   key={suite.id}
                   type="button"
                   onClick={() => openSuite(suite)}
-                  className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
+                  className="flex flex-col justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -711,11 +727,11 @@ export function DirectoryView({
                     </div>
                     {suite.oauth_provider && (
                       <Badge variant={suite.provider_configured ? 'ok' : 'neutral'}>
-                        {suite.provider_configured ? 'OAuth ready' : 'Setup app'}
+                        {suite.provider_configured ? 'Ready' : 'Setup'}
                       </Badge>
                     )}
                   </div>
-                  <p className="line-clamp-2 text-xs text-[var(--fg-muted)]">{suite.description}</p>
+                  <p className="truncate text-xs text-[var(--fg-muted)]">{suite.description}</p>
                 </button>
               );
             })}
@@ -723,68 +739,40 @@ export function DirectoryView({
         </div>
       )}
 
-      <div className="flex flex-col gap-2">
-        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto md:flex-wrap pb-0.5">
+      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+        <button
+          type="button"
+          onClick={() => setCategory('all')}
+          className={cn(
+            'whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
+            category === 'all'
+              ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+              : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
+          )}
+        >
+          All{' '}
+          <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+            {transportCounts[transportFilter]}
+          </span>
+        </button>
+        {categories.map((cat) => (
           <button
+            key={cat.id}
             type="button"
-            onClick={() => setCategory('all')}
+            onClick={() => setCategory(cat.id)}
             className={cn(
-              'whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
-              category === 'all'
+              'whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
+              category === cat.id
                 ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
                 : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
             )}
           >
-            All{' '}
+            {cat.label}{' '}
             <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
-              {transportCounts[transportFilter]}
+              {categoryCounts.get(cat.id) ?? 0}
             </span>
           </button>
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => setCategory(cat.id)}
-              className={cn(
-                'whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
-                category === cat.id
-                  ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
-                  : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
-              )}
-            >
-              {cat.label}{' '}
-              <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
-                {categoryCounts.get(cat.id) ?? 0}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ['all', 'All types', Layers],
-              ['http', `Remote HTTP (${transportCounts.http})`, Globe],
-              ['builtin', `Built-in Rust (${transportCounts.builtin})`, Cpu],
-              ['stdio', `Container stdio (${transportCounts.stdio})`, Terminal],
-            ] as const
-          ).map(([key, label, Icon]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTransportFilter(key)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                transportFilter === key
-                  ? 'border-[var(--border-strong)] bg-[var(--surface-hover)] text-[var(--fg)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg-muted)] hover:text-[var(--fg)]',
-              )}
-            >
-              <Icon className="h-3 w-3" />
-              {label}
-            </button>
-          ))}
-        </div>
+        ))}
       </div>
 
       {directoryQuery.isLoading ? (
@@ -1078,7 +1066,35 @@ export function DirectoryView({
 
       <Sheet open={suiteTarget !== null} onOpenChange={(o) => !o && setSuiteTarget(null)}>
         {suiteTarget && (
-          <SheetContent title={suiteTarget.name} subtitle="One-click suite installer">
+          <SheetContent
+            title={suiteTarget.name}
+            subtitle="One-click suite installer"
+            footer={
+              isAdmin ? (
+                <div className="flex items-center justify-end gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setSuiteTarget(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={suiteSelected.size === 0 || installSuiteMutation.isPending}
+                    onClick={() => installSuiteMutation.mutate()}
+                  >
+                    {installSuiteMutation.isPending && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {suiteTarget.unified_oauth && suiteTarget.provider_configured
+                      ? `Install & Sign in (${suiteSelected.size})`
+                      : `Install ${suiteSelected.size} servers`}
+                  </Button>
+                </div>
+              ) : (
+                <div className="text-xs text-[var(--fg-muted)]">
+                  Ask a workspace admin to install this suite.
+                </div>
+              )
+            }
+          >
             <div className="space-y-4">
               <p className="text-xs leading-relaxed text-[var(--fg-muted)]">
                 {suiteTarget.description}
@@ -1103,7 +1119,7 @@ export function DirectoryView({
                       onClick={() => {
                         const prov = suiteTarget.oauth_provider ?? 'google';
                         setSuiteTarget(null);
-                        onNavigate(`/team?tab=providers&configure_provider=${encodeURIComponent(prov)}`);
+                        onNavigate(`/settings?tab=providers&configure_provider=${encodeURIComponent(prov)}`);
                       }}
                     >
                       <Settings2 className="h-3.5 w-3.5" />
@@ -1224,30 +1240,6 @@ export function DirectoryView({
                   </label>
                 </div>
               )}
-
-              {isAdmin ? (
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="ghost" onClick={() => setSuiteTarget(null)}>
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="primary"
-                    disabled={suiteSelected.size === 0 || installSuiteMutation.isPending}
-                    onClick={() => installSuiteMutation.mutate()}
-                  >
-                    {installSuiteMutation.isPending && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    )}
-                    {suiteTarget.unified_oauth && suiteTarget.provider_configured
-                      ? `Install & Sign in (${suiteSelected.size})`
-                      : `Install ${suiteSelected.size} servers`}
-                  </Button>
-                </div>
-              ) : (
-                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--fg-muted)]">
-                  Ask a workspace admin to install this suite.
-                </div>
-              )}
             </div>
           </SheetContent>
         )}
@@ -1255,7 +1247,50 @@ export function DirectoryView({
 
       <Sheet open={inspector !== null} onOpenChange={(o) => !o && setInspector(null)}>
         {inspector && (
-          <SheetContent title={inspector.item.name} subtitle={inspector.item.slug} subtitleMono>
+          <SheetContent
+            title={inspector.item.name}
+            subtitle={inspector.item.slug}
+            subtitleMono
+            footer={
+              isAdmin ? (
+                <div className="flex items-center justify-end gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setInspector(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    form="directory-inspector-form"
+                    variant="primary"
+                    disabled={
+                      !formSlug.trim() ||
+                      slugConflict ||
+                      submitInspector.isPending ||
+                      (inspector.kind === 'curated' &&
+                        inspector.item.transport === 'stdio' &&
+                        !allowStdio)
+                    }
+                  >
+                    {submitInspector.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {formAuthType === 'oauth' &&
+                    !(
+                      inspector.kind === 'curated' &&
+                      inspector.item.oauth_manual_client &&
+                      !inspector.item.oauth_env_configured &&
+                      !formClientId.trim()
+                    )
+                      ? 'Add & Connect'
+                      : formAuthType === 'header' && formSecretValue.trim()
+                        ? 'Add & Save Key'
+                        : 'Add server'}
+                  </Button>
+                </div>
+              ) : (
+                <div className="text-xs text-[var(--fg-muted)]">
+                  Ask a workspace admin to register this server.
+                </div>
+              )
+            }
+          >
             <div className="space-y-5">
               <div className="flex items-start gap-3">
                 <BrandIcon
@@ -1394,6 +1429,7 @@ export function DirectoryView({
 
               {isAdmin ? (
                 <form
+                  id="directory-inspector-form"
                   className="space-y-3.5 border-t border-[var(--border)] pt-4"
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1607,7 +1643,7 @@ export function DirectoryView({
                                 const prov = inspector.item.oauth_provider ?? 'google';
                                 setInspector(null);
                                 onNavigate(
-                                  `/team?tab=providers&configure_provider=${encodeURIComponent(prov)}`,
+                                  `/settings?tab=providers&configure_provider=${encodeURIComponent(prov)}`,
                                 );
                               }}
                             >
@@ -1751,43 +1787,8 @@ export function DirectoryView({
                       </label>
                     )}
                   </div>
-
-                  <div className="flex justify-end gap-2 pt-2">
-                    <Button type="button" variant="ghost" onClick={() => setInspector(null)}>
-                      Cancel
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      disabled={
-                        !formSlug.trim() ||
-                        slugConflict ||
-                        submitInspector.isPending ||
-                        (inspector.kind === 'curated' &&
-                          inspector.item.transport === 'stdio' &&
-                          !allowStdio)
-                      }
-                    >
-                      {submitInspector.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      {formAuthType === 'oauth' &&
-                      !(
-                        inspector.kind === 'curated' &&
-                        inspector.item.oauth_manual_client &&
-                        !inspector.item.oauth_env_configured &&
-                        !formClientId.trim()
-                      )
-                        ? 'Add & Connect'
-                        : formAuthType === 'header' && formSecretValue.trim()
-                          ? 'Add & Save Key'
-                          : 'Add server'}
-                    </Button>
-                  </div>
                 </form>
-              ) : (
-                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--fg-muted)]">
-                  Ask a workspace admin to register this server.
-                </div>
-              )}
+              ) : null}
             </div>
           </SheetContent>
         )}

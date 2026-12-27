@@ -130,7 +130,7 @@ mod tests {
     fn sample_user(role: Role, groups: Vec<&str>) -> User {
         User {
             id: Uuid::new_v4(),
-            email: "u@minocorp.io".to_owned(),
+            email: "user@example.com".to_owned(),
             name: "User".to_owned(),
             role,
             groups: groups.into_iter().map(str::to_owned).collect(),

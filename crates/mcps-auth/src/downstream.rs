@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn validates_cimd_client_id_urls() {
         assert!(is_cimd_client_id(
-            "https://mcps.minocorp.io/.well-known/oauth-client.json"
+            "https://mcps.example.com/.well-known/oauth-client.json"
         ));
         assert!(is_cimd_client_id("https://app.example.com/client.json"));
         assert!(!is_cimd_client_id("http://app.example.com/client.json"));
@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn auth_server_metadata_advertises_cimd() {
-        let meta = auth_server_metadata("https://mcps.minocorp.io");
+        let meta = auth_server_metadata("https://mcps.example.com");
         assert!(meta.client_id_metadata_document_supported);
     }
 }

@@ -11,7 +11,7 @@
 - `crates/mcps-connect`: multi-agent config importers and atomic writers (`antigravity`, `claude`, `codex`, `cursor`, `opencode`, `pi`).
 - `crates/mcps-cli`: single binary entrypoint, Axum control plane API + SSE, OTLP telemetry, embedded Web Panel.
 - `web`: React 19 + TypeScript + Vite + Tailwind v4 + shadcn/ui control plane (`web/DESIGN_SYSTEM.md`).
-- `charts/mcps`: Helm chart for `minocorp/infra` Argo CD deployment.
+- `charts/mcps`: Generic Helm chart for Kubernetes deployment.
 
 ## Rules
 
