@@ -169,7 +169,7 @@ export function BrandIcon({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)]',
+          'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--fg)]',
           tileClass,
           className,
         )}
@@ -196,7 +196,7 @@ export function BrandIcon({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--bg)]',
+          'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface-subtle)]',
           tileClass,
           className,
         )}
@@ -225,7 +225,7 @@ export function BrandIcon({
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--bg)] font-mono font-semibold tracking-tight select-none',
+        'inline-flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface-subtle)] font-mono font-semibold tracking-tight select-none',
         tileClass,
         size === 'sm' ? 'text-[10px]' : 'text-[11px]',
         brandMono || !brandColor ? 'text-[var(--fg-muted)]' : 'brand-icon',

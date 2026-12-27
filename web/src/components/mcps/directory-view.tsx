@@ -23,7 +23,6 @@ import {
   apiFetch,
 } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import {
@@ -35,6 +34,7 @@ import {
 } from '@/components/ui/select';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { BrandIcon } from '@/components/mcps/brand-icon';
+import { SnippetBox } from '@/components/mcps/snippet-box';
 import { ConnectionStatusDot } from '@/components/mcps/status-dot';
 
 const INITIAL_VISIBLE = 40;
@@ -47,7 +47,7 @@ function normalizeUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '').toLowerCase();
 }
 
-function authBadgeLabel(auth: AuthType): string {
+function authLabel(auth: AuthType): string {
   if (auth === 'oauth') return 'OAuth';
   if (auth === 'header') return 'API Key';
   return 'Open';
@@ -384,6 +384,8 @@ export function DirectoryView({
     }
   };
 
+  const slugConflict = installedBySlug.has(formSlug.trim().toLowerCase());
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -393,60 +395,62 @@ export function DirectoryView({
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search ${curated.length || 160}+ built-in servers & Official MCP Registry...`}
-            className="h-9 pl-8 pr-14"
+            placeholder={`Search ${curated.length || 160}+ built-in servers or paste an MCP URL...`}
+            className="pl-8 pr-12"
           />
           {query ? (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--fg-muted)] sm:inline-block">
+            <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--fg-subtle)] sm:inline-block">
               /
             </kbd>
           )}
         </div>
         {isAdmin && (
-          <Button variant="outline" className="h-9 shrink-0" onClick={() => onOpenCustom()}>
+          <Button variant="outline" className="shrink-0" onClick={() => onOpenCustom()}>
             <Plus className="h-3.5 w-3.5" />
             Custom URL
           </Button>
         )}
       </div>
 
+      {!isAdmin && (
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--fg-muted)]">
+          Browse available servers below. Workspace admins can add new servers to this hub.
+        </div>
+      )}
+
       {isPastedUrl && isAdmin && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-2.5">
           <div className="min-w-0 flex items-center gap-2">
             <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
             <span className="truncate font-mono text-xs text-[var(--fg)]">{query.trim()}</span>
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => onOpenCustom(query.trim())}
-          >
+          <Button variant="primary" size="sm" onClick={() => onOpenCustom(query.trim())}>
             Add custom MCP URL
           </Button>
         </div>
       )}
 
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto md:flex-wrap pb-0.5">
         <button
           type="button"
           onClick={() => setCategory('all')}
           className={cn(
-            'whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+            'whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
             category === 'all'
-              ? 'border-[var(--border-strong)] bg-[var(--surface-hover)] text-[var(--fg)]'
-              : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
+              ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+              : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
           )}
         >
-          All ({curated.length})
+          All <span className="font-mono text-[11px] text-[var(--fg-subtle)]">{curated.length}</span>
         </button>
         {categories.map((cat) => (
           <button
@@ -454,35 +458,57 @@ export function DirectoryView({
             type="button"
             onClick={() => setCategory(cat.id)}
             className={cn(
-              'whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+              'whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer',
               category === cat.id
-                ? 'border-[var(--border-strong)] bg-[var(--surface-hover)] text-[var(--fg)]'
-                : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
+                ? 'bg-[var(--surface-hover)] text-[var(--fg)]'
+                : 'text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]/60 hover:text-[var(--fg)]',
             )}
           >
-            {cat.label} ({categoryCounts.get(cat.id) ?? 0})
+            {cat.label}{' '}
+            <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
+              {categoryCounts.get(cat.id) ?? 0}
+            </span>
           </button>
         ))}
       </div>
 
       {directoryQuery.isLoading ? (
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 text-xs text-[var(--fg-muted)]">
-          Loading directory...
+        <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+          <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
+          <div className="h-12 rounded-md bg-[var(--surface-subtle)] animate-pulse" />
         </div>
       ) : visibleCurated.length > 0 ? (
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--border)]">
-            {visibleCurated.map((item) => {
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+            {visibleCurated.map((item, idx) => {
               const installedList = findInstalledAll(item.slug, item.url);
               const needsAction = installedList.find(
                 (v) => v.status === 'needs_login' || v.status === 'error',
               );
               const isBusy = busySlug === item.slug;
+              const total = visibleCurated.length;
+              const isLastRowDesktop = idx >= total - (total % 2 === 0 ? 2 : 1);
+              const isLastRowMobile = idx === total - 1;
+
               return (
                 <div
                   key={item.slug}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => openInspector({ kind: 'curated', item })}
-                  className="flex items-center justify-between gap-3 bg-[var(--surface)] p-3.5 transition-colors hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openInspector({ kind: 'curated', item });
+                    }
+                  }}
+                  className={cn(
+                    'flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-hover)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] cursor-pointer border-[var(--border)]',
+                    !isLastRowMobile && 'border-b',
+                    isLastRowDesktop && 'md:border-b-0',
+                    idx % 2 === 0 && 'md:border-r',
+                  )}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <BrandIcon
@@ -499,7 +525,9 @@ export function DirectoryView({
                         <span className="truncate text-[13px] font-medium text-[var(--fg)]">
                           {item.name}
                         </span>
-                        <Badge className="shrink-0">{authBadgeLabel(item.auth_type)}</Badge>
+                        <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
+                          · {authLabel(item.auth_type)}
+                        </span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-[var(--fg-muted)]">
                         {item.description}
@@ -514,7 +542,7 @@ export function DirectoryView({
                     {installedList.length > 0 ? (
                       <>
                         {needsAction && needsAction.server.auth_type === 'oauth' ? (
-                          <Button variant="primary" size="sm" className="min-h-9 sm:min-h-7" asChild>
+                          <Button variant="primary" size="sm" asChild>
                             <a
                               href={`/auth/upstream/${needsAction.server.slug}/start?return_to=/servers`}
                             >
@@ -525,7 +553,6 @@ export function DirectoryView({
                           <Button
                             variant="outline"
                             size="sm"
-                            className="min-h-9 sm:min-h-7"
                             onClick={() => onOpenSecret(needsAction)}
                           >
                             <KeyRound className="h-3 w-3" />
@@ -535,7 +562,7 @@ export function DirectoryView({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="min-h-9 sm:min-h-7 text-[var(--status-ok)]"
+                            className="text-[var(--status-ok)]"
                             onClick={onGoConnected}
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -546,7 +573,6 @@ export function DirectoryView({
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 sm:h-7 sm:w-7 text-[var(--fg-muted)] hover:text-[var(--fg)]"
                             onClick={() => openInspector({ kind: 'curated', item })}
                             aria-label={`Add another ${item.name} account`}
                             title="Add another account"
@@ -559,7 +585,6 @@ export function DirectoryView({
                       <Button
                         variant={item.auth_type === 'oauth' ? 'primary' : 'outline'}
                         size="sm"
-                        className="min-h-9 sm:min-h-7"
                         disabled={isBusy}
                         onClick={() => void quickAddCurated(item)}
                       >
@@ -571,9 +596,7 @@ export function DirectoryView({
                           'Add'
                         )}
                       </Button>
-                    ) : (
-                      <Badge>Admin</Badge>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               );
@@ -589,8 +612,16 @@ export function DirectoryView({
           )}
         </div>
       ) : (
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 text-center text-xs text-[var(--fg-muted)]">
-          No built-in servers match “{query.trim()}”.
+        <div className="flex flex-col items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-6 py-8 text-center">
+          <p className="text-xs text-[var(--fg-muted)]">
+            No built-in servers match “{query.trim()}”.
+          </p>
+          {isAdmin && (
+            <Button variant="outline" size="sm" onClick={() => onOpenCustom()}>
+              <Plus className="h-3.5 w-3.5" />
+              Add custom URL
+            </Button>
+          )}
         </div>
       )}
 
@@ -598,20 +629,20 @@ export function DirectoryView({
         <div className="space-y-2.5 pt-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+              <h2 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
                 Official MCP Registry
               </h2>
               {registryQuery.isFetching && (
                 <Loader2 className="h-3 w-3 animate-spin text-[var(--fg-muted)]" />
               )}
             </div>
-            <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+            <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
               registry.modelcontextprotocol.io
             </span>
           </div>
 
           {registryQuery.data?.warning && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--fg-muted)]">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs text-[var(--fg-muted)]">
               {registryQuery.data.warning}
             </div>
           )}
@@ -623,14 +654,31 @@ export function DirectoryView({
           )}
 
           {registryResults.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--border)]">
-              {registryResults.map((item) => {
+            <div className="grid grid-cols-1 md:grid-cols-2 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+              {registryResults.map((item, idx) => {
                 const installedList = findInstalledAll(item.slug, item.url);
+                const total = registryResults.length;
+                const isLastRowDesktop = idx >= total - (total % 2 === 0 ? 2 : 1);
+                const isLastRowMobile = idx === total - 1;
+
                 return (
                   <div
                     key={`${item.registry_name}-${item.url}`}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openInspector({ kind: 'registry', item })}
-                    className="flex items-center justify-between gap-3 bg-[var(--surface)] p-3.5 transition-colors hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openInspector({ kind: 'registry', item });
+                      }
+                    }}
+                    className={cn(
+                      'flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-hover)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] cursor-pointer border-[var(--border)]',
+                      !isLastRowMobile && 'border-b',
+                      isLastRowDesktop && 'md:border-b-0',
+                      idx % 2 === 0 && 'md:border-r',
+                    )}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-3">
                       <BrandIcon slug={item.slug} url={item.url} name={item.name} />
@@ -639,7 +687,9 @@ export function DirectoryView({
                           <span className="truncate text-[13px] font-medium text-[var(--fg)]">
                             {item.name}
                           </span>
-                          <Badge className="shrink-0">Registry</Badge>
+                          <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
+                            · Registry
+                          </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs text-[var(--fg-muted)]">
                           {item.description || item.registry_name}
@@ -656,7 +706,7 @@ export function DirectoryView({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="min-h-9 sm:min-h-7 text-[var(--status-ok)]"
+                            className="text-[var(--status-ok)]"
                             onClick={onGoConnected}
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -666,7 +716,6 @@ export function DirectoryView({
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-8 w-8 sm:h-7 sm:w-7 text-[var(--fg-muted)] hover:text-[var(--fg)]"
                               onClick={() => openInspector({ kind: 'registry', item })}
                               aria-label={`Add another ${item.name} account`}
                               title="Add another account"
@@ -679,14 +728,11 @@ export function DirectoryView({
                         <Button
                           variant="outline"
                           size="sm"
-                          className="min-h-9 sm:min-h-7"
                           onClick={() => openInspector({ kind: 'registry', item })}
                         >
                           Add
                         </Button>
-                      ) : (
-                        <Badge>Admin</Badge>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -696,7 +742,12 @@ export function DirectoryView({
 
           {effectiveCursor && registryResults.length > 0 && (
             <div className="flex justify-center pt-1">
-              <Button variant="outline" size="sm" disabled={loadingMore} onClick={() => void loadMoreRegistry()}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loadingMore}
+                onClick={() => void loadMoreRegistry()}
+              >
                 {loadingMore ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Load more'}
               </Button>
             </div>
@@ -704,24 +755,14 @@ export function DirectoryView({
         </div>
       )}
 
-      {isAdmin && (
-        <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs">
-          <span className="text-[var(--fg-muted)]">
-            Need a private or self-hosted MCP server?
-          </span>
-          <Button variant="ghost" size="sm" onClick={() => onOpenCustom()}>
-            Add custom URL
-          </Button>
-        </div>
-      )}
-
       <Sheet open={inspector !== null} onOpenChange={(o) => !o && setInspector(null)}>
         {inspector && (
           <SheetContent
             title={inspector.item.name}
-            subtitle={inspector.item.url}
+            subtitle={inspector.item.slug}
+            subtitleMono
           >
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="flex items-start gap-3">
                 <BrandIcon
                   iconKey={inspector.kind === 'curated' ? inspector.item.icon : null}
@@ -735,7 +776,9 @@ export function DirectoryView({
                   brandMono={inspector.kind === 'curated' ? inspector.item.brand_mono : false}
                 />
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <p className="text-xs text-[var(--fg)]">{inspector.item.description}</p>
+                  <p className="text-xs leading-relaxed text-[var(--fg)]">
+                    {inspector.item.description}
+                  </p>
                   {inspector.item.homepage && (
                     <a
                       href={inspector.item.homepage}
@@ -750,37 +793,35 @@ export function DirectoryView({
                 </div>
               </div>
 
-              <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[11px] text-[var(--fg-muted)] break-all">
-                {inspector.item.url}
-              </div>
+              <SnippetBox label="Endpoint URL" value={inspector.item.url} compact />
 
               {(() => {
                 const existingAccounts = findInstalledAll(inspector.item.slug, inspector.item.url);
                 if (existingAccounts.length === 0) return null;
                 return (
-                  <div className="space-y-1.5 border-t border-[var(--border)] pt-4">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                  <div className="space-y-2 border-t border-[var(--border)] pt-4">
+                    <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
                       Connected instances ({existingAccounts.length})
                     </div>
                     <div className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg)] divide-y divide-[var(--border)]">
                       {existingAccounts.map((view) => (
                         <div
                           key={view.server.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate font-medium text-[var(--fg)]">
                                 {view.server.display_name}
                               </span>
-                              <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                              <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
                                 {view.server.slug}
                               </span>
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5">
                               <ConnectionStatusDot status={view.status} />
-                              <span className="text-[11px] text-[var(--fg-muted)]">
-                                {view.server.auth_scope}
+                              <span className="text-[11px] capitalize text-[var(--fg-muted)]">
+                                · {view.server.auth_scope}
                               </span>
                             </div>
                           </div>
@@ -815,8 +856,16 @@ export function DirectoryView({
               })()}
 
               {isAdmin ? (
-                <div className="space-y-3 border-t border-[var(--border)] pt-4">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                <form
+                  className="space-y-3.5 border-t border-[var(--border)] pt-4"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (formSlug.trim() && !slugConflict && !submitInspector.isPending) {
+                      submitInspector.mutate();
+                    }
+                  }}
+                >
+                  <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fg-muted)]">
                     {findInstalledAll(inspector.item.slug, inspector.item.url).length > 0
                       ? 'Add another account'
                       : 'Configure & add'}
@@ -839,7 +888,7 @@ export function DirectoryView({
                       />
                     </label>
                   </div>
-                  {installedBySlug.has(formSlug.trim().toLowerCase()) && (
+                  {slugConflict && (
                     <p className="text-[11px] text-[var(--status-warn)]">
                       Slug already exists — pick a distinct slug (e.g. {inspector.item.slug}-work)
                       for a separate account.
@@ -882,13 +931,14 @@ export function DirectoryView({
                   </div>
 
                   {formAuthType === 'header' && (
-                    <div className="space-y-2.5 rounded-md border border-[var(--border)] bg-[var(--bg)] p-3">
+                    <div className="space-y-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="space-y-1 text-xs">
                           <span className="text-[var(--fg-muted)]">Header name</span>
                           <Input
                             value={formHeaderName}
                             onChange={(e) => setFormHeaderName(e.target.value)}
+                            className="bg-[var(--surface)]"
                           />
                         </label>
                         <label className="space-y-1 text-xs">
@@ -897,6 +947,7 @@ export function DirectoryView({
                             value={formHeaderPrefix}
                             onChange={(e) => setFormHeaderPrefix(e.target.value)}
                             placeholder="Bearer "
+                            className="bg-[var(--surface)]"
                           />
                         </label>
                       </div>
@@ -905,8 +956,8 @@ export function DirectoryView({
                         <Textarea
                           value={formSecretValue}
                           onChange={(e) => setFormSecretValue(e.target.value)}
-                          placeholder="Paste token (encrypted at rest with ChaCha20-Poly1305)"
-                          className="min-h-16 font-mono text-xs"
+                          placeholder="Paste token (encrypted at rest)"
+                          className="min-h-16 bg-[var(--surface)] font-mono text-xs"
                         />
                       </label>
                     </div>
@@ -942,17 +993,13 @@ export function DirectoryView({
                   </div>
 
                   <div className="flex justify-end gap-2 pt-2">
-                    <Button variant="ghost" onClick={() => setInspector(null)}>
+                    <Button type="button" variant="ghost" onClick={() => setInspector(null)}>
                       Cancel
                     </Button>
                     <Button
+                      type="submit"
                       variant="primary"
-                      disabled={
-                        !formSlug.trim() ||
-                        installedBySlug.has(formSlug.trim().toLowerCase()) ||
-                        submitInspector.isPending
-                      }
-                      onClick={() => submitInspector.mutate()}
+                      disabled={!formSlug.trim() || slugConflict || submitInspector.isPending}
                     >
                       {submitInspector.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       {formAuthType === 'oauth'
@@ -962,9 +1009,9 @@ export function DirectoryView({
                           : 'Add server'}
                     </Button>
                   </div>
-                </div>
+                </form>
               ) : (
-                <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] p-3 text-xs text-[var(--fg-muted)]">
+                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--fg-muted)]">
                   Ask a workspace admin to register this server.
                 </div>
               )}

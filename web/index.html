@@ -1,11 +1,34 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>mcps</title>
+    <title>MCPs</title>
+    <meta
+      name="description"
+      content="Unified MCP and Skills hub for developers and teams. Connect servers, remote skills, and OAuth once behind one /mcp endpoint."
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0e1013" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('mcps-theme');
+          var dark =
+            stored === 'dark' ||
+            (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', dark);
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#0e1013' : '#f6f7f9');
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
   </head>
-  <body class="bg-[var(--bg)] text-[var(--fg)] antialiased selection:bg-[var(--accent)]/20">
+  <body class="bg-[var(--bg)] text-[var(--fg)] antialiased selection:bg-[var(--accent)]/15">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
