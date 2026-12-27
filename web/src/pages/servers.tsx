@@ -406,6 +406,12 @@ export function ServersPage({
                             <span>stdio</span>
                           </>
                         )}
+                        {server.transport === 'builtin' && (
+                          <>
+                            <span className="text-[var(--fg-subtle)]">·</span>
+                            <span>built-in</span>
+                          </>
+                        )}
                         <span className="text-[var(--fg-subtle)]">·</span>
                         <button
                           type="button"
@@ -424,7 +430,10 @@ export function ServersPage({
                         )}
                       </div>
                       <div className="truncate font-mono text-[11px] text-[var(--fg-subtle)]">
-                        {server.url ?? `${server.command ?? ''} ${server.args.join(' ')}`}
+                        {server.url ??
+                          (server.builtin_kind
+                            ? `builtin://${server.builtin_kind}`
+                            : `${server.command ?? ''} ${server.args.join(' ')}`)}
                       </div>
                       {view.last_error && (
                         <div className="text-xs text-[var(--status-error)]">{view.last_error}</div>
@@ -536,10 +545,12 @@ export function ServersPage({
             <DirectoryView
               servers={servers}
               isAdmin={isAdmin}
+              allowStdio={me.allow_stdio}
               publicUrl={me.public_url}
               onOpenCustom={openCustomDialog}
               onGoConnected={() => changeSubTab('connected')}
               onOpenSecret={openSecretDialog}
+              onNavigate={onNavigate}
             />
           </Suspense>
         </TabsContent>

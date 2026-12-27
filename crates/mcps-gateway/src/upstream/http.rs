@@ -253,11 +253,11 @@ async fn resolve_auth(
     owner: CredOwner,
     force_refresh: bool,
 ) -> Result<ResolvedAuth> {
-    match server.auth_type {
-        AuthType::None => Ok(ResolvedAuth {
+    let mut resolved = match server.auth_type {
+        AuthType::None => ResolvedAuth {
             bearer_token: None,
             custom_headers: BTreeMap::new(),
-        }),
+        },
         AuthType::Header => {
             let Some(cred) = store.get_credential(vault, server.id, owner).await? else {
                 return Err(GatewayError::AuthRequired {
@@ -265,13 +265,15 @@ async fn resolve_auth(
                 });
             };
             match cred {
-                CredentialPayload::Header { headers } => Ok(ResolvedAuth {
+                CredentialPayload::Header { headers } => ResolvedAuth {
                     bearer_token: None,
                     custom_headers: headers,
-                }),
-                CredentialPayload::OAuth21 { .. } => Err(GatewayError::AuthRequired {
-                    server_slug: server.slug.clone(),
-                }),
+                },
+                CredentialPayload::OAuth21 { .. } => {
+                    return Err(GatewayError::AuthRequired {
+                        server_slug: server.slug.clone(),
+                    });
+                }
             }
         }
         AuthType::Oauth => {
@@ -292,23 +294,34 @@ async fn resolve_auth(
                 });
             };
             if token_type.eq_ignore_ascii_case("bearer") || token_type.is_empty() {
-                Ok(ResolvedAuth {
+                ResolvedAuth {
                     bearer_token: Some(access_token),
                     custom_headers: BTreeMap::new(),
-                })
+                }
             } else {
                 let mut custom_headers = BTreeMap::new();
                 custom_headers.insert(
                     "authorization".to_owned(),
                     format!("{token_type} {access_token}"),
                 );
-                Ok(ResolvedAuth {
+                ResolvedAuth {
                     bearer_token: None,
                     custom_headers,
-                })
+                }
             }
         }
+    };
+
+    for (k, v) in &server.extra_headers {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            resolved
+                .custom_headers
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
     }
+
+    Ok(resolved)
 }
 
 pub fn parse_tools_list(result: &Value) -> Vec<CachedTool> {

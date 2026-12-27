@@ -147,6 +147,10 @@ pub(crate) fn build_router(state: AppState) -> Router {
             get(auth::upstream_oauth_start),
         )
         .route(
+            "/auth/upstream/suite/start",
+            get(auth::upstream_suite_oauth_start),
+        )
+        .route(
             "/auth/upstream/callback",
             get(auth::upstream_oauth_callback),
         )
@@ -200,6 +204,12 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/api/v1/keys", get(api::list_keys).post(api::create_key))
         .route("/api/v1/keys/{id}", delete(api::revoke_key))
         .route("/api/v1/agents/{id}", delete(api::revoke_agent_session))
+        .route("/api/v1/oauth-providers", get(api::list_oauth_providers))
+        .route(
+            "/api/v1/oauth-providers/{slug}",
+            put(api::upsert_oauth_provider).delete(api::delete_oauth_provider),
+        )
+        .route("/api/v1/directory/suites/install", post(api::install_suite))
         .route(
             "/api/v1/webhook",
             get(api::get_webhook).put(api::set_webhook),

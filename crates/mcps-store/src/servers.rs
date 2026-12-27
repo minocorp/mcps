@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use mcps_core::{
     crypto::{Vault, oauth_client_secret_aad},
@@ -24,6 +26,11 @@ pub struct CreateServerInput {
     pub auth_type: AuthType,
     pub auth_scope: AuthScope,
     pub oauth_config: OAuthServerConfig,
+    pub oauth_provider: Option<String>,
+    pub extra_headers: BTreeMap<String, String>,
+    pub builtin_kind: Option<String>,
+    pub builtin_config: serde_json::Value,
+    pub oauth_env_var: Option<String>,
     pub access_mode: AccessMode,
     pub allowed_groups: Vec<String>,
     pub enabled: bool,
@@ -42,6 +49,11 @@ pub struct UpdateServerInput {
     pub auth_type: Option<AuthType>,
     pub auth_scope: Option<AuthScope>,
     pub oauth_config: Option<OAuthServerConfig>,
+    pub oauth_provider: Option<Option<String>>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
+    pub builtin_kind: Option<Option<String>>,
+    pub builtin_config: Option<serde_json::Value>,
+    pub oauth_env_var: Option<Option<String>>,
     pub access_mode: Option<AccessMode>,
     pub allowed_groups: Option<Vec<String>>,
     pub enabled: Option<bool>,
@@ -58,13 +70,24 @@ impl Store {
         let id = Uuid::now_v7();
         encrypt_oauth_config_secret(vault, id, &mut input.oauth_config)?;
         let oauth_json = serde_json::to_value(&input.oauth_config)?;
+        let extra_headers_json = serde_json::to_value(&input.extra_headers)?;
+        let builtin_config = if input.builtin_config.is_null() {
+            serde_json::json!({})
+        } else {
+            input.builtin_config
+        };
+
         sqlx::query(
             "INSERT INTO servers (
                 id, slug, display_name, description, transport, url, command, args, cwd, env_keys,
-                auth_type, auth_scope, oauth_config, access_mode, allowed_groups, enabled, timeout_ms
+                auth_type, auth_scope, oauth_config, oauth_provider, extra_headers,
+                builtin_kind, builtin_config, oauth_env_var,
+                access_mode, allowed_groups, enabled, timeout_ms
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                $11, $12, $13, $14, $15, $16, $17
+                $11, $12, $13, $14, $15,
+                $16, $17, $18,
+                $19, $20, $21, $22
              )",
         )
         .bind(id)
@@ -80,6 +103,11 @@ impl Store {
         .bind(input.auth_type.as_str())
         .bind(input.auth_scope.as_str())
         .bind(oauth_json)
+        .bind(&input.oauth_provider)
+        .bind(extra_headers_json)
+        .bind(&input.builtin_kind)
+        .bind(builtin_config)
+        .bind(&input.oauth_env_var)
         .bind(input.access_mode.as_str())
         .bind(&input.allowed_groups)
         .bind(input.enabled)
@@ -95,8 +123,9 @@ impl Store {
     pub async fn get_server_by_id(&self, id: Uuid) -> Result<Option<Server>> {
         let row = sqlx::query(
             "SELECT id, slug, display_name, description, transport, url, command, args, cwd, env_keys,
-                    auth_type, auth_scope, oauth_config, access_mode, allowed_groups, enabled, timeout_ms,
-                    created_at, updated_at
+                    auth_type, auth_scope, oauth_config, oauth_provider, extra_headers,
+                    builtin_kind, builtin_config, oauth_env_var,
+                    access_mode, allowed_groups, enabled, timeout_ms, created_at, updated_at
              FROM servers WHERE id = $1",
         )
         .bind(id)
@@ -108,8 +137,9 @@ impl Store {
     pub async fn get_server_by_slug(&self, slug: &str) -> Result<Option<Server>> {
         let row = sqlx::query(
             "SELECT id, slug, display_name, description, transport, url, command, args, cwd, env_keys,
-                    auth_type, auth_scope, oauth_config, access_mode, allowed_groups, enabled, timeout_ms,
-                    created_at, updated_at
+                    auth_type, auth_scope, oauth_config, oauth_provider, extra_headers,
+                    builtin_kind, builtin_config, oauth_env_var,
+                    access_mode, allowed_groups, enabled, timeout_ms, created_at, updated_at
              FROM servers WHERE slug = $1",
         )
         .bind(slug)
@@ -121,8 +151,9 @@ impl Store {
     pub async fn list_servers(&self) -> Result<Vec<Server>> {
         let rows = sqlx::query(
             "SELECT id, slug, display_name, description, transport, url, command, args, cwd, env_keys,
-                    auth_type, auth_scope, oauth_config, access_mode, allowed_groups, enabled, timeout_ms,
-                    created_at, updated_at
+                    auth_type, auth_scope, oauth_config, oauth_provider, extra_headers,
+                    builtin_kind, builtin_config, oauth_env_var,
+                    access_mode, allowed_groups, enabled, timeout_ms, created_at, updated_at
              FROM servers ORDER BY slug ASC",
         )
         .fetch_all(&self.pool)
@@ -152,17 +183,25 @@ impl Store {
         let auth_scope = input.auth_scope.unwrap_or(current.auth_scope);
         let mut oauth_config = input.oauth_config.unwrap_or(current.oauth_config);
         encrypt_oauth_config_secret(vault, current.id, &mut oauth_config)?;
+        let oauth_provider = input.oauth_provider.unwrap_or(current.oauth_provider);
+        let extra_headers = input.extra_headers.unwrap_or(current.extra_headers);
+        let builtin_kind = input.builtin_kind.unwrap_or(current.builtin_kind);
+        let builtin_config = input.builtin_config.unwrap_or(current.builtin_config);
+        let oauth_env_var = input.oauth_env_var.unwrap_or(current.oauth_env_var);
         let access_mode = input.access_mode.unwrap_or(current.access_mode);
         let allowed_groups = input.allowed_groups.unwrap_or(current.allowed_groups);
         let enabled = input.enabled.unwrap_or(current.enabled);
         let timeout_ms = input.timeout_ms.unwrap_or(current.timeout_ms).max(1000);
         let oauth_json = serde_json::to_value(&oauth_config)?;
+        let extra_headers_json = serde_json::to_value(&extra_headers)?;
 
         sqlx::query(
             "UPDATE servers SET
                 display_name = $2, description = $3, url = $4, command = $5, args = $6, cwd = $7,
                 env_keys = $8, auth_type = $9, auth_scope = $10, oauth_config = $11,
-                access_mode = $12, allowed_groups = $13, enabled = $14, timeout_ms = $15, updated_at = now()
+                oauth_provider = $12, extra_headers = $13, builtin_kind = $14, builtin_config = $15,
+                oauth_env_var = $16, access_mode = $17, allowed_groups = $18, enabled = $19,
+                timeout_ms = $20, updated_at = now()
              WHERE id = $1",
         )
         .bind(current.id)
@@ -176,6 +215,11 @@ impl Store {
         .bind(auth_type.as_str())
         .bind(auth_scope.as_str())
         .bind(oauth_json)
+        .bind(&oauth_provider)
+        .bind(extra_headers_json)
+        .bind(&builtin_kind)
+        .bind(builtin_config)
+        .bind(&oauth_env_var)
         .bind(access_mode.as_str())
         .bind(&allowed_groups)
         .bind(enabled)
@@ -258,6 +302,8 @@ fn row_to_server(row: &sqlx::postgres::PgRow) -> Result<Server> {
     let auth_scope_str: String = row.try_get("auth_scope")?;
     let access_mode_str: String = row.try_get("access_mode")?;
     let oauth_json: serde_json::Value = row.try_get("oauth_config")?;
+    let extra_headers_json: serde_json::Value = row.try_get("extra_headers")?;
+    let builtin_config: serde_json::Value = row.try_get("builtin_config")?;
 
     Ok(Server {
         id: row.try_get("id")?,
@@ -279,6 +325,11 @@ fn row_to_server(row: &sqlx::postgres::PgRow) -> Result<Server> {
             StoreError::InvalidData(format!("invalid auth_scope: {auth_scope_str}"))
         })?,
         oauth_config: serde_json::from_value(oauth_json).unwrap_or_default(),
+        oauth_provider: row.try_get("oauth_provider")?,
+        extra_headers: serde_json::from_value(extra_headers_json).unwrap_or_default(),
+        builtin_kind: row.try_get("builtin_kind")?,
+        builtin_config,
+        oauth_env_var: row.try_get("oauth_env_var")?,
         access_mode: AccessMode::parse(&access_mode_str).ok_or_else(|| {
             StoreError::InvalidData(format!("invalid access_mode: {access_mode_str}"))
         })?,

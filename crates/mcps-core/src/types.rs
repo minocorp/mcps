@@ -49,6 +49,7 @@ pub struct User {
 pub enum TransportKind {
     Http,
     Stdio,
+    Builtin,
 }
 
 impl TransportKind {
@@ -56,6 +57,7 @@ impl TransportKind {
         match self {
             Self::Http => "http",
             Self::Stdio => "stdio",
+            Self::Builtin => "builtin",
         }
     }
 
@@ -63,6 +65,7 @@ impl TransportKind {
         match value {
             "http" => Some(Self::Http),
             "stdio" => Some(Self::Stdio),
+            "builtin" => Some(Self::Builtin),
             _ => None,
         }
     }
@@ -163,6 +166,32 @@ pub struct OAuthServerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthProvider {
+    pub slug: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_extra_auth_params: BTreeMap<String, String>,
+    #[serde(default)]
+    pub omit_resource_param: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint_auth_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Server {
     pub id: Uuid,
     pub slug: String,
@@ -177,6 +206,16 @@ pub struct Server {
     pub auth_type: AuthType,
     pub auth_scope: AuthScope,
     pub oauth_config: OAuthServerConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_kind: Option<String>,
+    #[serde(default)]
+    pub builtin_config: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_env_var: Option<String>,
     pub access_mode: AccessMode,
     pub allowed_groups: Vec<String>,
     pub enabled: bool,

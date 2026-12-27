@@ -1,5 +1,5 @@
 export type Role = 'admin' | 'member';
-export type TransportKind = 'http' | 'stdio';
+export type TransportKind = 'http' | 'stdio' | 'builtin';
 export type AuthType = 'none' | 'header' | 'oauth';
 export type AuthScope = 'shared' | 'personal';
 export type AccessMode = 'everyone' | 'admins' | 'groups';
@@ -52,6 +52,11 @@ export interface Server {
   auth_type: AuthType;
   auth_scope: AuthScope;
   oauth_config?: OAuthServerConfig;
+  oauth_provider?: string | null;
+  extra_headers?: Record<string, string>;
+  builtin_kind?: string | null;
+  builtin_config?: Record<string, unknown>;
+  oauth_env_var?: string | null;
   access_mode: AccessMode;
   allowed_groups: string[];
   enabled: boolean;
@@ -177,15 +182,49 @@ export interface AgentSessionSummary {
   created_at: string;
 }
 
+export interface ParamSpec {
+  key: string;
+  label: string;
+  placeholder: string;
+  default?: string | null;
+  required: boolean;
+  description?: string | null;
+}
+
+export interface EndpointVariant {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export interface ScopePreset {
+  id: string;
+  label: string;
+  scopes: string[];
+}
+
 export interface CuratedServer {
   slug: string;
   name: string;
   category: string;
+  transport: TransportKind;
   url: string;
+  url_template?: string | null;
+  url_params?: ParamSpec[];
+  variants?: EndpointVariant[];
+  command?: string | null;
+  args?: string[];
+  builtin_kind?: string | null;
+  config_params?: ParamSpec[];
   auth_type: AuthType;
   auth_scope: AuthScope;
+  oauth_provider?: string | null;
+  default_scopes?: string[];
+  scope_presets?: ScopePreset[];
   header_name?: string | null;
   header_prefix?: string | null;
+  extra_header_params?: ParamSpec[];
+  oauth_env_var?: string | null;
   description: string;
   homepage: string;
   brand_color: string;
@@ -196,6 +235,7 @@ export interface CuratedServer {
   oauth_manual_client?: boolean;
   oauth_app_url?: string | null;
   oauth_env_configured?: boolean;
+  suite?: string | null;
   tags: string[];
 }
 
@@ -204,9 +244,39 @@ export interface CategoryDef {
   label: string;
 }
 
+export interface SuiteDef {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  brand_color: string;
+  oauth_provider?: string | null;
+  unified_oauth: boolean;
+  default_selected: string[];
+  provider_configured: boolean;
+}
+
+export interface OAuthProviderView {
+  slug: string;
+  display_name: string;
+  configured: boolean;
+  source: 'database' | 'env' | 'none';
+  client_id: string | null;
+  has_secret: boolean;
+  authorization_endpoint: string | null;
+  token_endpoint: string | null;
+  issuer: string | null;
+  omit_resource_param: boolean;
+  default_extra_auth_params: Record<string, string>;
+  setup_url: string | null;
+  notes: string;
+  env_prefix: string;
+}
+
 export interface DirectoryResponse {
   servers: CuratedServer[];
   categories: CategoryDef[];
+  suites: SuiteDef[];
 }
 
 export interface RegistryServer {

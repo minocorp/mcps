@@ -1398,6 +1398,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcps-builtin"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "mcps-cli"
 version = "0.1.0"
 dependencies = [
@@ -1409,6 +1424,7 @@ dependencies = [
  "hex",
  "http",
  "mcps-auth",
+ "mcps-builtin",
  "mcps-connect",
  "mcps-core",
  "mcps-gateway",
@@ -1473,6 +1489,7 @@ dependencies = [
  "hmac",
  "http",
  "mcps-auth",
+ "mcps-builtin",
  "mcps-core",
  "mcps-store",
  "reqwest",

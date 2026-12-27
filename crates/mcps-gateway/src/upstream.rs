@@ -215,17 +215,100 @@ impl UpstreamPool {
                     ));
                 }
                 let mut env_map = HashMap::new();
-                if server.auth_type == AuthType::Header
-                    && let Some(CredentialPayload::Header { headers }) =
-                        store.get_credential(vault, server.id, owner).await?
-                {
-                    for (k, v) in headers {
-                        env_map.insert(k, v);
+                match server.auth_type {
+                    AuthType::None => {}
+                    AuthType::Header => {
+                        if let Some(CredentialPayload::Header { headers }) =
+                            store.get_credential(vault, server.id, owner).await?
+                        {
+                            for (k, v) in headers {
+                                env_map.insert(k, v);
+                            }
+                        }
+                    }
+                    AuthType::Oauth => {
+                        let cred = refresh
+                            .ensure_fresh_oauth(store, vault, http_client, server, owner, false)
+                            .await
+                            .map_err(|_| GatewayError::AuthRequired {
+                                server_slug: server.slug.clone(),
+                            })?;
+                        let Some(CredentialPayload::OAuth21 { access_token, .. }) = cred else {
+                            return Err(GatewayError::AuthRequired {
+                                server_slug: server.slug.clone(),
+                            });
+                        };
+                        let env_key = server
+                            .oauth_env_var
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("OAUTH_ACCESS_TOKEN");
+                        env_map.insert(env_key.to_owned(), access_token);
                     }
                 }
                 self.stdio_pool
                     .rpc(server, owner, &env_map, method, params)
                     .await
+            }
+            TransportKind::Builtin => {
+                let kind = server
+                    .builtin_kind
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        GatewayError::BadRequest(format!(
+                            "builtin server '{}' missing builtin_kind",
+                            server.slug
+                        ))
+                    })?;
+                let auth = match server.auth_type {
+                    AuthType::None => mcps_builtin::BuiltinAuth::None,
+                    AuthType::Header => {
+                        match store.get_credential(vault, server.id, owner).await? {
+                            Some(CredentialPayload::Header { headers }) => {
+                                mcps_builtin::BuiltinAuth::Headers(headers)
+                            }
+                            _ if method == "tools/list" && kind != "openapi" => {
+                                mcps_builtin::BuiltinAuth::None
+                            }
+                            _ => {
+                                return Err(GatewayError::AuthRequired {
+                                    server_slug: server.slug.clone(),
+                                });
+                            }
+                        }
+                    }
+                    AuthType::Oauth => {
+                        let cred = refresh
+                            .ensure_fresh_oauth(store, vault, http_client, server, owner, false)
+                            .await
+                            .ok()
+                            .flatten();
+                        match cred {
+                            Some(CredentialPayload::OAuth21 { access_token, .. }) => {
+                                mcps_builtin::BuiltinAuth::Bearer(access_token)
+                            }
+                            _ if method == "tools/list" && kind != "openapi" => {
+                                mcps_builtin::BuiltinAuth::None
+                            }
+                            _ => {
+                                return Err(GatewayError::AuthRequired {
+                                    server_slug: server.slug.clone(),
+                                });
+                            }
+                        }
+                    }
+                };
+                let ctx = mcps_builtin::BuiltinContext {
+                    http: http_client,
+                    auth,
+                    extra_headers: &server.extra_headers,
+                    config: &server.builtin_config,
+                };
+                mcps_builtin::dispatch_builtin_rpc(kind, &ctx, method, params)
+                    .await
+                    .map_err(|e| GatewayError::Upstream(format!("{}: {e}", server.slug)))
             }
         }
     }

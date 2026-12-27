@@ -13,7 +13,9 @@ use mcps_auth::{
     local::verify_local_csrf,
     oidc::SESSION_COOKIE_NAME,
     provider::AuthMode,
-    upstream::{client_metadata_document, finish_upstream_oauth, start_upstream_oauth},
+    upstream::{
+        client_metadata_document, finish_upstream_oauth, start_suite_oauth, start_upstream_oauth,
+    },
 };
 use mcps_core::types::{Role, User};
 use serde::Deserialize;
@@ -290,6 +292,82 @@ pub(crate) struct OAuthCallbackQuery {
     pub(crate) error_description: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct SuiteStartQuery {
+    pub(crate) servers: String,
+    pub(crate) return_to: Option<String>,
+}
+
+pub(crate) async fn upstream_suite_oauth_start(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(q): Query<SuiteStartQuery>,
+) -> Result<Response, ApiError> {
+    let slugs: Vec<String> = q
+        .servers
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if slugs.is_empty() {
+        return Err(ApiError::BadRequest("missing servers parameter".to_owned()));
+    }
+
+    let mut servers = Vec::with_capacity(slugs.len());
+    for slug in &slugs {
+        let srv = state
+            .gateway
+            .store()
+            .get_server_by_slug(slug)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(slug.clone()))?;
+        if srv.auth_scope == mcps_core::types::AuthScope::Shared && user.role != Role::Admin {
+            return Err(ApiError::Forbidden(
+                "admin required to connect shared oauth server".to_owned(),
+            ));
+        }
+        servers.push(srv);
+    }
+
+    let return_to = q
+        .return_to
+        .filter(|r| r.starts_with('/'))
+        .unwrap_or_else(|| "/servers".to_owned());
+
+    match start_suite_oauth(
+        state.gateway.store(),
+        state.gateway.vault(),
+        state.gateway.http(),
+        &servers,
+        user.id,
+        state.gateway.public_url(),
+        &return_to,
+    )
+    .await
+    {
+        Ok(auth_url) => Ok(Redirect::to(&auth_url).into_response()),
+        Err(mcps_auth::AuthError::ManualClientRequired) => {
+            let provider = servers
+                .first()
+                .and_then(|s| s.oauth_provider.as_deref())
+                .unwrap_or("google");
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("tab", "providers")
+                .append_pair("configure_provider", provider)
+                .finish();
+            Ok(Redirect::to(&format!("/team?{qs}")).into_response())
+        }
+        Err(err) => {
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("oauth_error", &err.to_string())
+                .finish();
+            let sep = if return_to.contains('?') { '&' } else { '?' };
+            Ok(Redirect::to(&format!("{return_to}{sep}{qs}")).into_response())
+        }
+    }
+}
+
 pub(crate) async fn upstream_oauth_callback(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -310,7 +388,7 @@ pub(crate) async fn upstream_oauth_callback(
         .state
         .ok_or_else(|| ApiError::BadRequest("missing state".to_owned()))?;
 
-    let (server, return_to) = match finish_upstream_oauth(
+    let (servers, return_to) = match finish_upstream_oauth(
         state.gateway.store(),
         state.gateway.vault(),
         &code,
@@ -329,14 +407,26 @@ pub(crate) async fn upstream_oauth_callback(
         }
     };
 
-    state
-        .gateway
-        .refresh_server_catalog(&user, &server)
-        .await
-        .ok();
+    for server in &servers {
+        state
+            .gateway
+            .refresh_server_catalog(&user, server)
+            .await
+            .ok();
+    }
 
+    let label = if servers.len() == 1 {
+        servers
+            .first()
+            .map_or_else(|| "server".to_owned(), |s| s.slug.clone())
+    } else {
+        format!("{} servers", servers.len())
+    };
+    let qs = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("connected", &label)
+        .finish();
     let sep = if return_to.contains('?') { '&' } else { '?' };
-    Ok(Redirect::to(&format!("{return_to}{sep}connected={}", server.slug)).into_response())
+    Ok(Redirect::to(&format!("{return_to}{sep}{qs}")).into_response())
 }
 
 pub(crate) async fn oidc_login(

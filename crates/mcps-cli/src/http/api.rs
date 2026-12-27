@@ -16,6 +16,7 @@ use mcps_core::{
 use mcps_gateway::events::GatewayEvent;
 use mcps_store::{
     activity::ActivityFilter,
+    providers::UpsertOAuthProviderInput,
     rules::{CreateApprovalInput, CreateRuleInput},
     servers::{CreateServerInput, UpdateServerInput},
     skills::CreateSkillSourceInput,
@@ -70,6 +71,11 @@ pub(crate) struct CreateServerBody {
     pub auth_type: Option<AuthType>,
     pub auth_scope: Option<AuthScope>,
     pub oauth_config: Option<OAuthServerConfig>,
+    pub oauth_provider: Option<String>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
+    pub builtin_kind: Option<String>,
+    pub builtin_config: Option<Value>,
+    pub oauth_env_var: Option<String>,
     pub access_mode: Option<AccessMode>,
     pub allowed_groups: Option<Vec<String>>,
     pub timeout_ms: Option<i32>,
@@ -81,7 +87,9 @@ pub(crate) async fn create_server(
     Json(body): Json<CreateServerBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let transport = body.transport.unwrap_or_else(|| {
-        if body.command.is_some() && body.url.is_none() {
+        if body.builtin_kind.is_some() {
+            TransportKind::Builtin
+        } else if body.command.is_some() && body.url.is_none() {
             TransportKind::Stdio
         } else {
             TransportKind::Http
@@ -89,7 +97,7 @@ pub(crate) async fn create_server(
     });
     let auth_type = body.auth_type.unwrap_or(match transport {
         TransportKind::Http => AuthType::Oauth,
-        TransportKind::Stdio => AuthType::None,
+        TransportKind::Stdio | TransportKind::Builtin => AuthType::None,
     });
     let auth_scope = body.auth_scope.unwrap_or(match auth_type {
         AuthType::Oauth => AuthScope::Personal,
@@ -118,6 +126,20 @@ pub(crate) async fn create_server(
                 auth_type,
                 auth_scope,
                 oauth_config: body.oauth_config.unwrap_or_default(),
+                oauth_provider: body
+                    .oauth_provider
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+                extra_headers: body.extra_headers.unwrap_or_default(),
+                builtin_kind: body
+                    .builtin_kind
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+                builtin_config: body.builtin_config.unwrap_or_else(|| json!({})),
+                oauth_env_var: body
+                    .oauth_env_var
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
                 access_mode: body.access_mode.unwrap_or(AccessMode::Everyone),
                 allowed_groups: body.allowed_groups.unwrap_or_default(),
                 enabled: true,
@@ -126,7 +148,7 @@ pub(crate) async fn create_server(
         )
         .await?;
 
-    if server.auth_type == AuthType::None {
+    if server.auth_type == AuthType::None || server.transport == TransportKind::Builtin {
         state
             .gateway
             .refresh_server_catalog(&user, &server)
@@ -155,6 +177,11 @@ pub(crate) struct UpdateServerBody {
     pub auth_type: Option<AuthType>,
     pub auth_scope: Option<AuthScope>,
     pub oauth_config: Option<OAuthServerConfig>,
+    pub oauth_provider: Option<String>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
+    pub builtin_kind: Option<String>,
+    pub builtin_config: Option<Value>,
+    pub oauth_env_var: Option<String>,
     pub access_mode: Option<AccessMode>,
     pub allowed_groups: Option<Vec<String>>,
     pub enabled: Option<bool>,
@@ -199,6 +226,17 @@ pub(crate) async fn update_server(
                 auth_type: body.auth_type,
                 auth_scope: body.auth_scope,
                 oauth_config: merged_oauth,
+                oauth_provider: body
+                    .oauth_provider
+                    .map(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned())),
+                extra_headers: body.extra_headers,
+                builtin_kind: body
+                    .builtin_kind
+                    .map(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned())),
+                builtin_config: body.builtin_config,
+                oauth_env_var: body
+                    .oauth_env_var
+                    .map(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned())),
                 access_mode: body.access_mode,
                 allowed_groups: body.allowed_groups,
                 enabled: body.enabled,
@@ -835,4 +873,234 @@ pub(crate) async fn set_webhook(
         )
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+pub(crate) async fn list_oauth_providers(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let providers = mcps_auth::providers::list_provider_views(state.gateway.store()).await?;
+    Ok(Json(json!({ "providers": providers })))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpsertProviderBody {
+    pub display_name: Option<String>,
+    pub authorization_endpoint: Option<String>,
+    pub token_endpoint: Option<String>,
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub default_extra_auth_params: Option<BTreeMap<String, String>>,
+    pub omit_resource_param: Option<bool>,
+    pub token_endpoint_auth_method: Option<String>,
+    pub setup_url: Option<String>,
+}
+
+pub(crate) async fn upsert_oauth_provider(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    Path(slug): Path<String>,
+    Json(body): Json<UpsertProviderBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let preset = mcps_auth::providers::find_provider_preset(&slug);
+    let display_name = body
+        .display_name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| preset.map(|p| p.display_name.to_owned()))
+        .unwrap_or_else(|| slug.clone());
+    let default_extra_auth_params = body
+        .default_extra_auth_params
+        .unwrap_or_else(|| preset.map_or_default(mcps_auth::providers::preset_extra_params));
+    let omit_resource_param = body
+        .omit_resource_param
+        .or_else(|| preset.map(|p| p.omit_resource_param))
+        .unwrap_or(false);
+
+    state
+        .gateway
+        .store()
+        .upsert_oauth_provider(
+            state.gateway.vault(),
+            UpsertOAuthProviderInput {
+                slug: slug.clone(),
+                display_name,
+                authorization_endpoint: body.authorization_endpoint.or_else(|| {
+                    preset.and_then(|p| p.authorization_endpoint.map(ToOwned::to_owned))
+                }),
+                token_endpoint: body
+                    .token_endpoint
+                    .or_else(|| preset.and_then(|p| p.token_endpoint.map(ToOwned::to_owned))),
+                issuer: body
+                    .issuer
+                    .or_else(|| preset.and_then(|p| p.issuer.map(ToOwned::to_owned))),
+                client_id: body.client_id,
+                client_secret: body.client_secret,
+                default_extra_auth_params,
+                omit_resource_param,
+                token_endpoint_auth_method: body.token_endpoint_auth_method.or_else(|| {
+                    preset.and_then(|p| p.token_endpoint_auth_method.map(ToOwned::to_owned))
+                }),
+                setup_url: body
+                    .setup_url
+                    .or_else(|| preset.map(|p| p.setup_url.to_owned())),
+            },
+        )
+        .await?;
+
+    let providers = mcps_auth::providers::list_provider_views(state.gateway.store()).await?;
+    let updated = providers.into_iter().find(|p| p.slug == slug);
+    Ok(Json(json!({ "provider": updated })))
+}
+
+pub(crate) async fn delete_oauth_provider(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    Path(slug): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let deleted = state.gateway.store().delete_oauth_provider(&slug).await?;
+    if !deleted {
+        return Err(ApiError::NotFound(slug));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct InstallSuiteBody {
+    pub slugs: Vec<String>,
+    pub auth_scope: Option<AuthScope>,
+    pub read_only: Option<bool>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
+    pub access_mode: Option<AccessMode>,
+    pub allowed_groups: Option<Vec<String>>,
+}
+
+pub(crate) async fn install_suite(
+    State(state): State<AppState>,
+    AdminUser(user): AdminUser,
+    Json(body): Json<InstallSuiteBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    if body.slugs.is_empty() {
+        return Err(ApiError::BadRequest("no servers selected".to_owned()));
+    }
+
+    let read_only = body.read_only.unwrap_or(false);
+    let extra_headers = body.extra_headers.unwrap_or_default();
+    let access_mode = body.access_mode.unwrap_or(AccessMode::Everyone);
+    let allowed_groups = body.allowed_groups.unwrap_or_default();
+
+    let mut added = Vec::new();
+    let mut oauth_slugs = Vec::new();
+    let mut oauth_provider: Option<String> = None;
+
+    for raw_slug in &body.slugs {
+        let Some(item) = crate::http::directory::find_curated(raw_slug) else {
+            continue;
+        };
+        if item.transport == TransportKind::Stdio && !state.allow_stdio {
+            continue;
+        }
+        if item.url_template.is_some() {
+            continue;
+        }
+
+        if let Some(existing) = state.gateway.store().get_server_by_slug(&item.slug).await? {
+            if existing.auth_type == AuthType::Oauth {
+                oauth_slugs.push(existing.slug.clone());
+                if oauth_provider.is_none() {
+                    oauth_provider.clone_from(&existing.oauth_provider);
+                }
+            }
+            continue;
+        }
+
+        let scopes =
+            if read_only && let Some(ro) = item.scope_presets.iter().find(|p| p.id == "readonly") {
+                ro.scopes.clone()
+            } else {
+                item.default_scopes.clone()
+            };
+
+        let server = state
+            .gateway
+            .store()
+            .create_server(
+                state.gateway.vault(),
+                CreateServerInput {
+                    slug: item.slug.clone(),
+                    display_name: item.name.clone(),
+                    description: item.description.clone(),
+                    transport: item.transport,
+                    url: if item.transport == TransportKind::Http && !item.url.is_empty() {
+                        Some(item.url.clone())
+                    } else {
+                        None
+                    },
+                    command: item.command.clone(),
+                    args: item.args.clone(),
+                    cwd: None,
+                    env_keys: Vec::new(),
+                    auth_type: item.auth_type,
+                    auth_scope: body.auth_scope.unwrap_or(item.auth_scope),
+                    oauth_config: OAuthServerConfig {
+                        scopes,
+                        ..OAuthServerConfig::default()
+                    },
+                    oauth_provider: item.oauth_provider.clone(),
+                    extra_headers: extra_headers.clone(),
+                    builtin_kind: item.builtin_kind.clone(),
+                    builtin_config: json!({}),
+                    oauth_env_var: item.oauth_env_var.clone(),
+                    access_mode,
+                    allowed_groups: allowed_groups.clone(),
+                    enabled: true,
+                    timeout_ms: 30_000,
+                },
+            )
+            .await?;
+
+        if server.auth_type == AuthType::None || server.transport == TransportKind::Builtin {
+            state
+                .gateway
+                .refresh_server_catalog(&user, &server)
+                .await
+                .ok();
+        }
+        state.gateway.events().publish(GatewayEvent::ServerUpdated {
+            server_id: server.id,
+            slug: server.slug.clone(),
+        });
+
+        added.push(server.slug.clone());
+        if server.auth_type == AuthType::Oauth {
+            oauth_slugs.push(server.slug.clone());
+            if oauth_provider.is_none() {
+                oauth_provider.clone_from(&server.oauth_provider);
+            }
+        }
+    }
+
+    let redirect_url = if !oauth_slugs.is_empty()
+        && let Some(prov) = oauth_provider.as_deref()
+        && mcps_auth::providers::is_provider_ready(state.gateway.store(), prov).await
+    {
+        let joined = oauth_slugs.join(",");
+        let qs = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("servers", &joined)
+            .append_pair("return_to", "/servers")
+            .finish();
+        Some(format!("/auth/upstream/suite/start?{qs}"))
+    } else {
+        None
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "added": added,
+            "oauth_slugs": oauth_slugs,
+            "oauth_provider": oauth_provider,
+            "redirect_url": redirect_url,
+        })),
+    ))
 }

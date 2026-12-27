@@ -19,6 +19,7 @@ futures-util.workspace = true
 hex.workspace = true
 http.workspace = true
 mcps-auth = { path = "../mcps-auth" }
+mcps-builtin = { path = "../mcps-builtin" }
 mcps-connect = { path = "../mcps-connect" }
 mcps-core = { path = "../mcps-core" }
 mcps-gateway = { path = "../mcps-gateway" }

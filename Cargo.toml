@@ -4,6 +4,7 @@ members = [
     "crates/mcps-core",
     "crates/mcps-store",
     "crates/mcps-auth",
+    "crates/mcps-builtin",
     "crates/mcps-gateway",
     "crates/mcps-connect",
     "crates/mcps-cli",
